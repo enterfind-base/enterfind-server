@@ -8,7 +8,7 @@ A data source tells Enterfind where documents live. You add a source, Enterfind 
 
 A path on the machine (or container) running Enterfind. The one required setting is the path itself.
 
-- **Local path** — the directory Enterfind reads. In a containerized deployment this is a path *inside the container*, so the folder you care about has to be mounted into the container first; the path you enter is where it's mounted.
+- **Local path** — the directory Enterfind reads. In a containerized deployment this is a path *inside the container*, so the folder you care about has to be mounted into the container first; the path you enter is where it's mounted. The app process inside the container must be able to read it: in the Docker image it runs as `PUID`, with `PGID` as its group if you set one, so a folder readable by a host group needs only `PGID` set to that group's id (see [Installation](installation.md)). Mounting it read-only (`:ro`) is enough for indexing.
 
 Best for documents that already sit on the Enterfind host: a NAS volume, a mounted drive, a synced folder.
 

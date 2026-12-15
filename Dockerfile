@@ -104,7 +104,8 @@ RUN apt-get update && \
 RUN userdel -r ubuntu 2>/dev/null || true && groupdel ubuntu 2>/dev/null || true
 
 # Create a non-root user for security. UID is pinned so it's predictable
-# across rebuilds; overridable at runtime via PUID (see entrypoint.sh).
+# across rebuilds; overridable at runtime via PUID, and the group via PGID
+# (see entrypoint.sh).
 # Created BEFORE the jar is copied so `COPY --chown` sets ownership in the copy
 # layer itself; a later `chown -R /app` would duplicate the whole jar into a
 # second image layer (~350 MB of waste on every build).
@@ -133,7 +134,7 @@ RUN chmod +x /entrypoint.sh
 # Expose the default Spring Boot port
 EXPOSE 8080
 
-# Runtime-configurable startup variables (PUID, SPRING_PROFILES_ACTIVE,
+# Runtime-configurable startup variables (PUID, PGID, SPRING_PROFILES_ACTIVE,
 # DB_URL, DB_USERNAME, DB_PASSWORD, ENTERFIND_ENCRYPTION_KEY,
 # ENTERFIND_APPLIANCE_MODE, JAVA_OPTS) default in entrypoint.sh, the single
 # place that both declares and consumes them.

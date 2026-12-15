@@ -8,6 +8,34 @@ if [ "$(id -u enterfind)" != "$PUID" ]; then
   usermod -u "$PUID" enterfind 2>/dev/null || true
 fi
 
+# Optional primary group for the app process. Unset keeps the image's own
+# enterfind group. Set it to a host group that may read the documents (a NAS
+# share's group, say), so they can be indexed without granting the PUID user
+# its own access to every file. Unlike PUID this is fatal when it can't be
+# applied: an operator who set PGID is relying on it for read access, and a
+# silent fallback would only show up later as files the scan can't open.
+# -o because the gid may already belong to another group in the image; the
+# number is all the kernel checks. groupmod also moves enterfind's primary
+# group in /etc/passwd, so gosu below picks it up.
+if [ -n "${PGID:-}" ]; then
+  case "$PGID" in
+    *[!0-9]*)
+      echo "ERROR: PGID must be a numeric group id, got '$PGID'." >&2
+      exit 1
+      ;;
+  esac
+  if [ "$PGID" -eq 0 ]; then
+    echo "ERROR: PGID=0 (the root group) is not allowed." >&2
+    exit 1
+  fi
+  if [ "$(id -g enterfind)" != "$PGID" ]; then
+    if ! groupmod -o -g "$PGID" enterfind; then
+      echo "ERROR: could not set the enterfind group to gid $PGID." >&2
+      exit 1
+    fi
+  fi
+fi
+
 # /app/logs may be a bind mount or named volume supplied at runtime, so its
 # ownership can't be baked in at build time. Best-effort fix it here - but
 # this can genuinely fail (e.g. Docker Desktop's VirtioFS bridge on Mac runs
