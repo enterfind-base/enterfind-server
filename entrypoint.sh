@@ -11,29 +11,35 @@ fi
 # Optional primary group for the app process. Unset keeps the image's own
 # enterfind group. Set it to a host group that may read the documents (a NAS
 # share's group, say), so they can be indexed without granting the PUID user
-# its own access to every file. Unlike PUID this is fatal when it can't be
-# applied: an operator who set PGID is relying on it for read access, and a
-# silent fallback would only show up later as files the scan can't open.
+# its own access to every file. Problems never stop the container: many
+# setups carry a PGID copied from other images' templates (often 0 or a group
+# name), which older images ignored, so an update must not turn that into an
+# outage. Instead they warn loudly and the app starts with the image's group,
+# where files the scan can't open will point back at this warning.
+# PGID=0 is allowed: it is the root group, not root - no capabilities, only
+# the group bits of root-group files in the mounts - but it is worth a warning.
 # -o because the gid may already belong to another group in the image; the
 # number is all the kernel checks. groupmod also moves enterfind's primary
 # group in /etc/passwd, so gosu below picks it up.
 if [ -n "${PGID:-}" ]; then
   case "$PGID" in
     *[!0-9]*)
-      echo "ERROR: PGID must be a numeric group id, got '$PGID'." >&2
-      exit 1
+      echo "WARNING: PGID must be a numeric group id, got '$PGID'; ignoring it." >&2
+      echo "WARNING: The app runs with the image's own group (gid $(id -g enterfind))." >&2
+      ;;
+    *)
+      if [ "$PGID" -eq 0 ]; then
+        echo "WARNING: PGID=0: the app reads mounted files with the root group's permissions." >&2
+        echo "WARNING: Prefer a dedicated group that can read just the documents." >&2
+      fi
+      if [ "$(id -g enterfind)" != "$PGID" ]; then
+        if ! groupmod -o -g "$PGID" enterfind; then
+          echo "WARNING: could not set the enterfind group to gid $PGID (read-only /etc?); ignoring PGID." >&2
+          echo "WARNING: The app runs with the image's own group (gid $(id -g enterfind))." >&2
+        fi
+      fi
       ;;
   esac
-  if [ "$PGID" -eq 0 ]; then
-    echo "ERROR: PGID=0 (the root group) is not allowed." >&2
-    exit 1
-  fi
-  if [ "$(id -g enterfind)" != "$PGID" ]; then
-    if ! groupmod -o -g "$PGID" enterfind; then
-      echo "ERROR: could not set the enterfind group to gid $PGID." >&2
-      exit 1
-    fi
-  fi
 fi
 
 # /app/logs may be a bind mount or named volume supplied at runtime, so its
