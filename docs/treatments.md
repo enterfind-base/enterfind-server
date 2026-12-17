@@ -53,6 +53,8 @@ Treatments are managed per source. When you add a treatment to a source, it appl
 
 **Removing a treatment also removes the data it produced.** When you remove a treatment from a source, the attributes and results it contributed for that source's items are deleted along with it — search over that source stops matching on that treatment's output until you re-enable it and re-scan. Each treatment's own page states exactly what data goes away when it's removed. (Name and Path is the exception: it can't be removed at all.)
 
+OCR, Content and the vision treatments copy items to temporary files while they work, and the vision treatments download their models on first use; each treatment's page says what it writes and where, under *Files it writes*.
+
 Some treatments take a configuration (for example, which model or language to use) — those details live on each treatment's own page.
 
 ---

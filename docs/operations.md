@@ -51,7 +51,7 @@ Each data source shows two problem counts, and they work the same way: **zero is
 
 **Folders with problems** counts folders that failed to list during the last scan while the rest of the scan succeeded — a permissions change, a disappearing mount point, an SMB share that dropped mid-scan. A folder that could not be listed keeps its existing contents indexed and is retried on the next scan; it is never mistaken for an empty folder whose contents should be deleted. So a non-zero count means part of the tree is stale, not that anything was lost.
 
-If the log says `Permission denied` for folders the mounted share's group can read, check the groups the app actually runs with: `docker exec <container> grep -E '^(Uid|Gid|Groups)' /proc/1/status`. `PGID` should appear on both the `Gid` and the `Groups` line. Shares with NFSv4 ACLs (ZFS, TrueNAS SCALE) ignore the `Gid` line for their group entries; images built before `PGID` was also made a supplementary group left `Groups` empty, so such shares refused reads there, and after updating the next scan picks those folders up.
+If the log says `Permission denied` for folders the mounted share's group can read, check the groups the app actually runs with: `docker exec <container> grep -E '^(Uid|Gid|Groups)' /proc/1/status`. `PGID` should appear on both the `Gid` and the `Groups` line. Shares with NFSv4 ACLs (ZFS, TrueNAS SCALE) ignore the `Gid` line for their group entries; images built before `PGID` was also made a supplementary group left `Groups` empty, so such shares refused reads there, and after updating the next scan picks those folders up. On TrueNAS, see [Reading your shares](truenas.md#reading-your-shares).
 
 ```sql
 SELECT ds.name AS datasource, COUNT(*) AS folders_with_problems

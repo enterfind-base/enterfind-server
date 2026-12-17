@@ -61,6 +61,14 @@ Enterfind gives you the mechanism and the honest warning; the licensing decision
 
 Recognition is a vision treatment: it embeds every detected face and clusters the results. Initial processing of a large photo archive takes time, visible in the source's treatment status counts. Threshold changes afterward are cheap (re-clustering only); model changes are expensive (everything must be re-embedded).
 
+## Files it writes
+
+- **A temporary copy of each image** in the system temp folder (`/tmp` in the Docker image), deleted when the item is done, whether it succeeded or failed. Images over 25 MB are skipped, and at most `ConcurrentFaceRecognitionHandlers` copies (default 2) exist at once.
+- **The embedding model**, kept in `.enterfind/models` in the home folder of the user running Enterfind (`/home/enterfind/.enterfind/models` in the Docker image). The built-in model is downloaded from GitHub when you select it; a custom model from its URL. A download lands in a `download-*.onnx` file in that folder first and is kept only if it passes the probe. The server needs outbound access to the model's host and write access to its home folder; without it, selecting the model fails with *Failed to download the built-in model*.
+- **ONNX Runtime's native library**, unpacked into the temp folder when the treatment first loads. The temp folder must allow running programs: a `tmpfs` mounted with Docker's default `noexec` makes the treatment fail.
+
+The fingerprints and groups are stored in the database, not in files. They are biometric data: a database dump carries them, so store dumps accordingly.
+
 ## Configuration summary
 
 - Enable **Face Recognition** on the source — this automatically enables [Face Detection](treatment-face-detection.md) too — and scan.
