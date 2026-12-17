@@ -38,6 +38,22 @@ if [ -n "${PGID:-}" ]; then
           echo "WARNING: The app runs with the image's own group (gid $(id -g enterfind))." >&2
         fi
       fi
+      # Make PGID a supplementary group as well. gosu gives the app only the
+      # supplementary groups /etc/group lists for enterfind - none by default -
+      # so PGID used to be its primary group only. Mode bits and POSIX ACLs
+      # accept that (the kernel counts the effective gid), but NFSv4 ACLs on
+      # ZFS, the default on TrueNAS SCALE shares, match a named group entry
+      # (and group@) only against supplementary groups: such a share read as
+      # "Permission denied" although PGID was its group. Listing enterfind in
+      # its own group fixes that and changes nothing else, since the gid is the
+      # same. Skipped when PGID wasn't applied; idempotent across restarts.
+      if [ "$(id -g enterfind)" = "$PGID" ] \
+         && ! getent group enterfind | cut -d: -f4 | tr ',' '\n' | grep -qx enterfind; then
+        if ! usermod -a -G enterfind enterfind; then
+          echo "WARNING: could not add enterfind to its own group (read-only /etc?)." >&2
+          echo "WARNING: PGID $PGID is the primary group only; shares with NFSv4 ACLs (ZFS, TrueNAS) may refuse reads." >&2
+        fi
+      fi
       ;;
   esac
 fi
