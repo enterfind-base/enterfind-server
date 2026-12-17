@@ -36,6 +36,14 @@ Alongside these searchable attributes, detection persists each face's geometry (
 
 Detection is a vision treatment and processes image data, so it's heavier than text treatments. Watch the source's treatment status counts to track progress through **INPROGRESS** to **DONE**.
 
+## Files it writes
+
+- **A temporary copy of each image** in the system temp folder (`/tmp` in the Docker image), deleted when the item is done, whether it succeeded or failed. Images over 25 MB are skipped, and at most `ConcurrentFaceDetectionHandlers` copies (default 2) exist at once.
+- **The model**, YuNet, downloaded from GitHub the first time the treatment runs and kept in `.enterfind/models` in the home folder of the user running Enterfind (`/home/enterfind/.enterfind/models` in the Docker image). The server needs outbound access to github.com for that first run, and write access to its home folder.
+- **ONNX Runtime's native library**, unpacked into the temp folder when the treatment first loads. The temp folder must allow running programs: a `tmpfs` mounted with Docker's default `noexec` makes the treatment fail.
+
+Face crops are not stored. When you view one, the original image is copied to the temp folder, cropped, and the copy deleted.
+
 ## Configuration
 
 Enable it on the data source and scan.

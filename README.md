@@ -70,6 +70,7 @@ Then open `http://localhost:8080`. To index a folder on the host, uncomment the 
 
 - [Operations](docs/operations.md) — where the logs are, checking on scans, backups, disk growth, and what an upgrade does to the schema.
 - [ARM Hardware Compatibility](docs/arm-hardware.md) — which ARM boards and NAS devices the image runs on, and which it doesn't.
+- [Running on TrueNAS SCALE](docs/truenas.md) — Enterfind as a TrueNAS Custom App: datasets, reading shares with NFSv4 ACLs, encrypted pools, updates.
 
 ## About
 

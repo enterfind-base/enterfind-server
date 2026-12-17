@@ -53,6 +53,7 @@ The image needs a PostgreSQL database and is configured through [environment var
 | [Compose: behind your own proxy](#compose-behind-your-own-proxy) | the minimal setup behind a proxy or tunnel you already run |
 | [Compose: Traefik reference stack](#compose-traefik-reference-stack) | app + Postgres + Traefik with Let's Encrypt via AWS Route53 + Watchtower |
 | [Automatic updates](#automatic-updates-watchtower) | Watchtower, added to any Compose setup |
+| [TrueNAS SCALE](truenas.md) | the minimal setup as a TrueNAS Custom App, on your own datasets |
 
 ### The image alone
 
@@ -144,6 +145,7 @@ With `latest`-tagged images this keeps you current automatically; with pinned ve
 - **Already have a database** → [Compose: external PostgreSQL](#compose-external-postgresql).
 - **Already have a proxy or tunnel** → [Compose: behind your own proxy](#compose-behind-your-own-proxy).
 - **Public, domain-fronted, batteries included** → the [Traefik reference stack](#compose-traefik-reference-stack) as-is.
+- **A TrueNAS SCALE NAS** → [Running on TrueNAS SCALE](truenas.md).
 - Mix freely: external Postgres + your own proxy + Watchtower is a perfectly normal production shape.
 
 ---

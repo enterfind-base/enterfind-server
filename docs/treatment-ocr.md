@@ -64,6 +64,12 @@ Script detection needs a reasonable amount of text, and it can guess wrong. A Ch
 
 The Docker image and the [installer](installation.md#installer-no-docker) come with the models above. Outside them, the server uses whatever Tesseract models are installed. At startup the server logs which model each script will use, and warns about any script with no model installed. Pages in that script are read with the English model.
 
+## Files it writes
+
+OCR copies each item it reads to a temporary file in the system temp folder (`/tmp` in the Docker image) and runs Tesseract on that copy. The copy is deleted when the item is done, whether it succeeded or failed. Images and PDFs over 25 MB are skipped, so a copy is at most that size, and at most `ConcurrentOcrHandlers` copies (default 2, see [Tuning throughput](operations.md#tuning-throughput)) exist at once.
+
+OCR downloads nothing: the Tesseract models ship with the Docker image and the installer.
+
 ## Configuration
 
 Enable it on a data source and scan. OCR has no options of its own; the recognition language is chosen automatically, as described above.

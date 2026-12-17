@@ -33,6 +33,10 @@ Content reads text that's already stored *as text* in the file. It cannot read t
 
 The two are complementary, not either/or. A realistic document source often enables both: Content handles the born-digital files (and the metadata of images/videos), OCR handles the scanned ones. A single PDF can even need both — digital text on some pages, scanned images on others. Note the two use *different* keys for their text — Content writes `content`, OCR writes `ocr-content` — so you can tell extracted text apart from recognized text.
 
+## Files it writes
+
+For some formats, images among them, the parser needs a file it can seek in, and spools the item to a temporary file (`apache-tika-*.tmp`) in the system temp folder (`/tmp` in the Docker image), deleted when parsing ends. There is no size limit on the item for this (the 20 MB limit is on the extracted text), so the temp folder must have room for the largest such file; a size-capped `tmpfs` turns a larger one into a failed item. Content downloads nothing.
+
 ## Configuration
 
 None required for typical use. Enable it on a data source and scan.
