@@ -36,7 +36,7 @@ Enterfind returns **the 100 closest documents**, closest first. That is differen
 
 Each result shows its **best-matching chunk**: the section of the document's text closest to your query. It's the quickest way to tell a good match from one that is merely the closest available.
 
-The chunk shows why the document ranked where it did, not necessarily where your answer is. A document often ranks well because of one section while the part you need is elsewhere in it, so open the document rather than relying on the chunk alone.
+The chunk shows why the document ranked where it did, not necessarily where your answer is. A document often ranks well because of one section while the part you need is elsewhere in it, so open the document rather than relying on the chunk alone. Larger models from an [AI provider](#from-your-ai-provider) pick the right chunk noticeably more often.
 
 Results also carry a score; use it to compare results within one search, not between searches.
 
@@ -143,7 +143,7 @@ Raising the limit applies to documents processed from then on. It costs processi
 
 ### Cost and performance
 
-- **Processing is heavy.** The built-in model runs on the CPU, and the time depends on the amount of text rather than the number of files. On a recent laptop, 1,000 pages of text take about 2 to 3 minutes: a few hundred receipts take a minute or two, while thousands of books take a day or more. A small NAS is considerably slower. It works in the background, and `ConcurrentEmbeddingHandlers` (default 1) limits how much runs at once. On a small NAS, start with the source that matters most.
+- **Processing is heavy.** The built-in model runs on the CPU, and the time depends on the amount of text rather than the number of files. On a recent laptop, 1,000 pages of text take about 2 to 3 minutes: a few hundred receipts take a minute or two, while thousands of books take a day or more. A small NAS is considerably slower. It works in the background, and `ConcurrentEmbeddingHandlers` (default 1) limits how much runs at once. On a small NAS, start with the source that matters most. With an [AI provider](#from-your-ai-provider) on a GPU, the same 1,000 pages take about a minute.
 - **Search time grows with the collection.** Each search compares your query with every chunk that passes the filters, so results are exact and filters make searches faster. Very large collections can take a few seconds.
 - **The first search after a quiet period is slower**, because the model is unloaded from memory when idle.
 - **The database grows**, with one vector for every chunk.
@@ -171,7 +171,7 @@ It supports English, German, French, Spanish, Italian, Portuguese, Dutch, Czech,
 
 ### From your AI provider
 
-If you have a GPU, a large collection or documents in other languages, you can use the provider configured under **Settings → AI**, the same one the [AI Helper](ai-helper.md) uses. Tick **Use it for: Semantic search** and enter the name of an embedding model.
+If you have a GPU, a large collection or documents in other languages, you can use the provider configured under **Settings → AI**, the same one the [AI Helper](ai-helper.md) uses. Tick **Use it for: Semantic search** and enter the name of an embedding model; Enterfind fills in its [query prefix](#suggested-models-for-ollama) when it knows the model.
 
 | Provider | Semantic search |
 |---|---|
@@ -186,11 +186,25 @@ Enterfind tests the model before saving the change. After that, semantic search 
 - **When it reports a rate limit**, Enterfind slows down and retries. A large collection can take a long time on a plan with low limits.
 - **Hosted providers charge by the amount of text.** As a guide, 1,000 pages is roughly 750,000 tokens, and each search query a few more. Check your provider's current price per token; the confirmation before a full re-embed shows the number of documents affected.
 
+#### Suggested models for Ollama
+
+| Model name | Strength | License |
+|---|---|---|
+| `qwen3-embedding:0.6b` | Best on short documents in many languages | Apache 2.0 |
+| `snowflake-arctic-embed2` | Best at picking the matching chunk in long documents | Apache 2.0 |
+| `bge-m3` | Good all round | MIT |
+
+All three find relevant documents more often than the built-in model, and on a mid-range GPU they process text several times faster than the built-in model does on a CPU.
+
+Some models expect search queries in a particular form. Enterfind fills in **Query prefix** for the models above. For another model, copy the query prefix from the model's description, if it has one. A missing prefix doesn't cause an error, but it can make results worse than the built-in model's.
+
 ### Changing the model
 
 Every vector is stored with the identity of the model that made it, and a search uses only vectors from the current model. **Any change of model means every document is processed again**: ticking or unticking the box, choosing another model name, or switching provider while the box is ticked. Enterfind shows how many documents are affected and asks you to confirm.
 
 Processing runs in the background, and semantic search covers documents as they finish. The same happens if a new Enterfind version changes the built-in model.
+
+Changing only the query prefix takes effect immediately and doesn't process documents again.
 
 ## Privacy
 

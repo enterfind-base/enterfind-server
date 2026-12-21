@@ -22,8 +22,9 @@ import java.util.List;
  *
  * <p><b>Passages and queries are separate calls</b> because some models expect different input for
  * each. The prototype's E5 models needed {@code passage: } and {@code query: } prefixes and degraded
- * without them, and Snowflake Arctic needs {@code query: } on queries only. Granite needs neither. The
- * difference belongs inside each model, never in callers.
+ * without them, and Snowflake Arctic needs {@code query: } on queries only. Qwen3-Embedding needs an
+ * instruction line on queries, and without it lost .18 top-10 precision, falling below Granite 107M.
+ * Granite needs neither. The difference belongs inside each model, never in callers.
  *
  * <p><b>Where it runs is decided in one place.</b> For now the built-in model always runs on the CPU.
  * GPU use, if it comes, arrives through the AI provider (Ollama owns detection and drivers there), so
