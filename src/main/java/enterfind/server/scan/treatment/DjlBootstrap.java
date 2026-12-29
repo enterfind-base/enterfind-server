@@ -7,8 +7,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Serializes the one-time initialization of DJL's model-zoo classes, and turns off the network requests
- * DJL makes on its own ({@link #keepDjlOffTheNetwork}).
+ * Serializes the one-time initialization of DJL's model-zoo classes, turns off the network requests
+ * DJL makes on its own ({@link #keepDjlOffTheNetwork}), and makes ONNX Runtime its only engine in use
+ * ({@link #useOnlyOnnxRuntime}).
  *
  * <p>{@code DefaultModelZoo} extends {@code ModelZoo}, and {@code ModelZoo.<clinit>} constructs a
  * {@code DefaultModelZoo} while registering the default zoo provider. When two threads touch DJL
@@ -60,6 +61,7 @@ public class DjlBootstrap {
                 return;
             }
             keepDjlOffTheNetwork();
+            useOnlyOnnxRuntime();
             try {
                 ClassLoader loader = DjlBootstrap.class.getClassLoader();
                 logger.info("Initializing DJL model zoo classes (one-time, single-threaded)...");
@@ -85,6 +87,16 @@ public class DjlBootstrap {
     private static void keepDjlOffTheNetwork() {
         setIfAbsent("OPT_OUT_TRACKING", "true");
         setIfAbsent("RUST_FLAVOR", "cpu");
+    }
+
+    /**
+     * The tokenizers jar also brings an engine, "Rust", which DJL prefers to ONNX Runtime as its default.
+     * ONNX Runtime starts the default engine as a fallback when it loads any model, and that loads the
+     * tokenizer library. So object and face detection broke wherever that library doesn't run: Intel Macs,
+     * and Linux with glibc older than 2.34. No translator here needs a fallback.
+     */
+    private static void useOnlyOnnxRuntime() {
+        setIfAbsent("ai.djl.default_engine", "OnnxRuntime");
     }
 
     private static void setIfAbsent(String property, String value) {

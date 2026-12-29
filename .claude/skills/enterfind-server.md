@@ -203,7 +203,7 @@ mvn test
 
 ## Inference engines: what is in the jar, and what must stay out
 
-DJL is present with the **ONNX Runtime engine only** (`ai.djl:api` + `ai.djl.onnxruntime:onnxruntime-engine`). PyTorch (libtorch) is deliberately absent and must stay absent — `pom.xml` carries the full reasoning next to the dependency.
+DJL uses the **ONNX Runtime engine only** (`ai.djl:api` + `ai.djl.onnxruntime:onnxruntime-engine`). The tokenizers jar brings a second one, "Rust", which `DjlBootstrap` keeps out of use: it would load the tokenizer library with every ONNX model, and that library doesn't run on Intel Macs or with glibc older than 2.34. PyTorch (libtorch) is deliberately absent and must stay absent — `pom.xml` carries the full reasoning next to the dependency.
 
 The constraint this places on code here: **a translator must do its tensor work over `toFloatArray()` / `manager.create(...)`, never over NDArray ops.** `OrtNDArray` implements only a handful of ops and DJL silently delegates the rest to the default engine, so reaching for NDArray arithmetic re-introduces a need for libtorch — which costs a ~432 MB download and SIGILLs on pre-ARMv8.1 CPUs. The failure mode is a runtime crash on hardware you probably are not testing on, not a compile error.
 

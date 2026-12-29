@@ -10,15 +10,19 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -27,6 +31,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 import enterfind.server.TestFileUtils;
+import ai.djl.engine.EngineException;
+import enterfind.server.scan.treatment.BuiltInModelDownload.DownloadStatus;
 import enterfind.server.scan.treatment.BuiltInModelDownload.PinnedFile;
 import enterfind.server.scan.treatment.BuiltInModelDownload.State;
 
@@ -154,11 +160,11 @@ class BuiltInModelDownloadTest {
 
     @Test
     void anUnsupportedComputerNeverDownloads() {
-        BuiltInModelDownload download = new BuiltInModelDownload(model, tokenizer, false);
+        BuiltInModelDownload download = new BuiltInModelDownload(model, tokenizer, () -> Optional.of("Too old."));
 
         download.start();
 
-        assertThat(download.status().state()).isEqualTo(State.UNSUPPORTED);
+        assertThat(download.status()).isEqualTo(new DownloadStatus(State.UNSUPPORTED, "Too old."));
         assertThat(requests).isEmpty();
     }
 
@@ -177,10 +183,94 @@ class BuiltInModelDownloadTest {
         assertThat(BuiltInModelDownload.isSupportedPlatform(os, arch)).isEqualTo(supported);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "2.34,   true",
+            "2.39,   true",
+            "2.100,  true",
+            "3.0,    true",
+            "2.34.9, true",
+            "2.33,   false",
+            "2.31,   false",
+            "2.4,    false",
+    })
+    void linuxNeedsANewEnoughGlibc(String version, boolean supported) {
+        Optional<String> reason = BuiltInModelDownload.whyUnsupported("Linux", "amd64", () -> Optional.of(version));
+
+        assertThat(reason.isEmpty()).isEqualTo(supported);
+        reason.ifPresent(it -> assertThat(it).contains("glibc 2.34 or newer", "this computer has glibc " + version));
+    }
+
+    @Test
+    void linuxWithoutGlibcIsUnsupported() {
+        assertThat(BuiltInModelDownload.whyUnsupported("Linux", "aarch64", Optional::empty)).get().asString()
+                .contains("glibc 2.34 or newer", "a different C library");
+    }
+
+    @Test
+    void aGlibcVersionThatCannotBeFoundOutRulesNothingOut() {
+        assertThat(BuiltInModelDownload.whyUnsupported("Linux", "amd64", () -> {
+            throw new IllegalStateException("native access is off");
+        })).isEmpty();
+        assertThat(BuiltInModelDownload.whyUnsupported("Linux", "amd64", () -> Optional.of("unknown"))).isEmpty();
+    }
+
+    @Test
+    void glibcIsAskedForOnlyOnLinux() {
+        assertThat(BuiltInModelDownload.whyUnsupported("Mac OS X", "aarch64", () -> {
+            throw new AssertionError("asked");
+        })).isEmpty();
+    }
+
+    @Test
+    @EnabledOnOs(OS.LINUX)
+    void theVersionOfThisComputerCanBeRead() {
+        assertThat(Glibc.version()).get().asString().matches("2\\.\\d+.*");
+    }
+
+    @Test
+    void aTokenizerLibraryThatDoesNotLoadMakesTheModelUnsupported() {
+        assertUnsupportedAfter(new UnsatisfiedLinkError("version `GLIBC_2.99' not found"), "`GLIBC_2.99' not found");
+    }
+
+    @Test
+    void soDoesOneThatDjlCouldNotUnpack() {
+        assertUnsupportedAfter(new EngineException("Failed to load", new IllegalStateException("read-only folder")),
+                "read-only folder");
+    }
+
+    @Test
+    void anErrorWithoutAMessageIsNamed() {
+        assertUnsupportedAfter(new NoClassDefFoundError(), "NoClassDefFoundError");
+    }
+
+    private void assertUnsupportedAfter(Throwable failure, String reason) {
+        BuiltInModelDownload download = download();
+        secondHalf.countDown();
+        download.start();
+        awaitState(download, State.DOWNLOADED);
+        AtomicInteger attempts = new AtomicInteger();
+        BuiltInTextEmbeddingModel embeddingModel = new BuiltInTextEmbeddingModel(download, () -> {
+            attempts.incrementAndGet();
+            if (failure instanceof Error error) {
+                throw error;
+            }
+            throw (RuntimeException) failure;
+        });
+
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> embeddingModel.embedQuery("text")).isInstanceOf(IllegalStateException.class);
+        }
+
+        assertThat(attempts).as("not tried again").hasValue(1);
+        assertThat(download.status().state()).isEqualTo(State.UNSUPPORTED);
+        assertThat(download.status().error()).contains(reason, "restart Enterfind");
+    }
+
     // ==================== Helpers ====================
 
     private BuiltInModelDownload download() {
-        return new BuiltInModelDownload(model, tokenizer, true);
+        return new BuiltInModelDownload(model, tokenizer, Optional::empty);
     }
 
     private static void awaitState(BuiltInModelDownload download, State state) {

@@ -700,7 +700,7 @@ enum SemanticSearchSetupStatus {
     NOT_ENABLED
     "Enterfind's database user isn't allowed to switch pgvector on. A database administrator has to."
     ADMINISTRATOR_NEEDED
-    "This computer can't run the built-in embedding model, and no AI provider embedding model is set."
+    "This computer can't run the built-in embedding model, and no AI provider embedding model is set; detail says why."
     BUILT_IN_MODEL_UNSUPPORTED
     "The built-in embedding model is being downloaded."
     DOWNLOADING_MODEL

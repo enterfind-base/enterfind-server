@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -174,7 +175,7 @@ class BuiltInTextEmbeddingModelTest {
         BuiltInModelDownload missing = new BuiltInModelDownload(
                 new BuiltInModelDownload.PinnedFile("http://127.0.0.1:1/model.onnx", "not-here", "model.onnx"),
                 new BuiltInModelDownload.PinnedFile("http://127.0.0.1:1/tokenizer.json", "not-here", "tokenizer.json"),
-                true);
+                Optional::empty);
 
         assertThatThrownBy(() -> new BuiltInTextEmbeddingModel(missing).embedQuery("hello"))
                 .isInstanceOf(IllegalStateException.class)

@@ -302,7 +302,10 @@ class SemanticSearchStatusServiceTest extends BaseDatabaseTest {
     void aComputerThatCannotRunTheModelSaysSo() {
         model.state = State.UNSUPPORTED;
 
-        assertThat(service.enable().status()).isEqualTo(Status.BUILT_IN_MODEL_UNSUPPORTED);
+        assertThat(service.enable())
+                .isEqualTo(new SemanticSearchStatusService.SemanticSearchStatus(
+                        Status.BUILT_IN_MODEL_UNSUPPORTED, "glibc is too old"));
+        assertThat(service.whyUnavailable()).get().asString().contains("glibc is too old");
     }
 
     // ==================== The vector table ====================
