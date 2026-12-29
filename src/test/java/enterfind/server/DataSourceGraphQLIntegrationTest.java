@@ -6,9 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -32,6 +35,7 @@ import org.springframework.web.socket.WebSocketHandler;
 import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -40,7 +44,9 @@ import tools.jackson.databind.json.JsonMapper;
 
 import enterfind.server.dao.DataSourceDao;
 import enterfind.server.model.DataSourceInterface;
+import enterfind.server.model.DataSourceStatus;
 import enterfind.server.model.DataSourceType;
+import enterfind.server.model.LocalFileSystemDataSource;
 import enterfind.server.model.UserLevel;
 import enterfind.server.scan.Scanner;
 import enterfind.server.service.AuthenticationService;
@@ -78,6 +84,26 @@ public class DataSourceGraphQLIntegrationTest extends BaseDatabaseTest {
 
     private ResponseEntity<String> executeGraphQL(String query) {
         return graphQLClient.execute(query);
+    }
+
+    /** A scan would add items again while they are being deleted. */
+    @Test
+    void clearingIsRefusedDuringAScanButDeletingIsNot() {
+        DataSourceInterface source = dataSourceDao.create(new LocalFileSystemDataSource(null, "busy", "0 0 * * *",
+                LocalDateTime.now(), null, DataSourceStatus.IDLE, "/no/such/folder", null));
+        String id = DataSourceType.LOCAL_FILESYSTEM.extractDatasourceId(source);
+        dbAccess.update("INSERT INTO ITEMS (id, datasource_id, name, size_bytes, date_scanned) VALUES ('i1', ?, 'a', 0, NOW())", id);
+        dataSourceDao.updateStatus(id, DataSourceStatus.SCANNING);
+
+        JsonNode refused = objectMapper.readTree(executeGraphQL(
+                "mutation { clearDataSourceData(name: \"busy\", type: LOCAL_FILESYSTEM) }").getBody());
+        assertTrue(refused.path("errors").path(0).path("message").asString().contains("being scanned"), refused.toString());
+        assertEquals(1, dbAccess.queryForObject("SELECT count(*) FROM ITEMS", Integer.class));
+
+        JsonNode deleted = objectMapper.readTree(executeGraphQL(
+                "mutation { deleteDataSource(name: \"busy\", type: LOCAL_FILESYSTEM) }").getBody());
+        assertTrue(deleted.path("data").path("deleteDataSource").asBoolean(), deleted.toString());
+        assertEquals(0, dbAccess.queryForObject("SELECT count(*) FROM ITEMS", Integer.class));
     }
 
     @Test
@@ -1510,86 +1536,106 @@ public class DataSourceGraphQLIntegrationTest extends BaseDatabaseTest {
         }
     }
 
+    private static final String STATS_SUBSCRIPTION = """
+        subscription ($token: String, $name: String!) {
+            dataSourceStatsUpdates(token: $token, name: $name, type: LOCAL_FILESYSTEM, intervalSeconds: 1) {
+                totalItems
+            }
+        }
+        """;
+
     /**
-     * Test that WebSocket subscription is rejected without authentication when auth is required.
+     * The connection itself needs no login, but each subscription does. The same subscription is sent before
+     * and after the first user exists, so that only the missing token can be why the second is refused.
      */
     @Test
     void testDataSourceStatsUpdatesSubscription_withoutAuth_rejected() throws Exception {
-        // Create an admin user to enable authentication
+        createProtectedDataSource();
+        Map<String, Object> variables = Map.of("name", "Protected DataSource");
+
+        JsonNode allowed = firstAnswer(STATS_SUBSCRIPTION, variables);
+        assertEquals("next", allowed.path("type").asString(), "Without users, no login is needed: " + allowed);
+        assertEquals(0, allowed.path("payload").path("data").path("dataSourceStatsUpdates")
+            .path("totalItems").asInt(-1), "Statistics should be sent: " + allowed);
+
         authenticationService.createUser("admin", UserLevel.ADMIN, null);
 
-        // Verify authentication is now required
-        assertTrue(authenticationService.isAuthenticationRequired(), 
-            "Authentication should be required after creating a user");
+        assertRefused("UNAUTHORIZED", "AUTHENTICATION_REQUIRED", "Authentication required",
+            firstAnswer(STATS_SUBSCRIPTION, variables));
+    }
 
-        // Try to connect without auth token
-        CountDownLatch connectionLatch = new CountDownLatch(1);
-        AtomicBoolean connectionAccepted = new AtomicBoolean(false);
-        AtomicReference<String> errorRef = new AtomicReference<>(null);
+    @Test
+    void testDataSourceStatsUpdatesSubscription_asReader_rejected() throws Exception {
+        createProtectedDataSource();
+        authenticationService.createUser("admin", UserLevel.ADMIN, null);
+        String readerToken = getAuthToken(authenticationService.createUser("reader", UserLevel.READER, "admin"));
 
-        String wsUrl = "ws://localhost:" + port + "/graphql";
-        StandardWebSocketClient client = new StandardWebSocketClient();
+        assertRefused("FORBIDDEN", "INSUFFICIENT_PERMISSIONS", "Insufficient permissions. Required: ADMIN",
+            firstAnswer(STATS_SUBSCRIPTION, Map.of("name", "Protected DataSource", "token", readerToken)));
+    }
 
-        WebSocketHandler handler = new WebSocketHandler() {
+    @Test
+    void testDataSourceStatsUpdatesSubscription_unknownDataSource() throws Exception {
+        assertRefused("NOT_FOUND", "RESOURCE_NOT_FOUND", "Data source not found: Missing (LOCAL_FILESYSTEM)",
+            firstAnswer(STATS_SUBSCRIPTION, Map.of("name", "Missing")));
+    }
+
+    @Test
+    void testRemoteAccessConfigUpdatesSubscription_withoutAuth_rejected() throws Exception {
+        authenticationService.createUser("admin", UserLevel.ADMIN, null);
+
+        assertRefused("UNAUTHORIZED", "AUTHENTICATION_REQUIRED", "Authentication required",
+            firstAnswer("subscription { remoteAccessConfigUpdates { enabled } }", Map.of()));
+    }
+
+    /** The database refuses a NUL character. Its message has the SQL in it, which is not for the client. */
+    @Test
+    void testSubscription_unexpectedFault_revealsNothing() throws Exception {
+        JsonNode answer = firstAnswer(STATS_SUBSCRIPTION, Map.of("name", "\0"));
+
+        assertEquals("error", answer.path("type").asString(), "Answer: " + answer);
+        JsonNode error = answer.path("payload").path(0);
+        assertEquals("Subscription error", error.path("message").asString());
+        assertEquals(Map.of("classification", "INTERNAL_ERROR"),
+            objectMapper.convertValue(error.path("extensions"), Map.class));
+    }
+
+    private void createProtectedDataSource() {
+        dataSourceDao.create(new LocalFileSystemDataSource(null, "Protected DataSource", null, null, null,
+            DataSourceStatus.IDLE, "/tmp", null));
+    }
+
+    /** As a query with the same problem would be answered, see GraphQLConfig. */
+    private void assertRefused(String errorType, String errorCode, String message, JsonNode answer) {
+        assertEquals("error", answer.path("type").asString(), "Should be refused: " + answer);
+        JsonNode error = answer.path("payload").path(0);
+        assertEquals(errorCode, error.path("extensions").path("errorCode").asString(), "Answer: " + answer);
+        assertEquals(errorType, error.path("extensions").path("errorType").asString(), "Answer: " + answer);
+        assertEquals(message, error.path("message").asString(), "Answer: " + answer);
+    }
+
+    /** Subscribes on a connection of its own, and returns the first message about the subscription. */
+    private JsonNode firstAnswer(String subscription, Map<String, Object> variables) throws Exception {
+        BlockingQueue<JsonNode> received = new LinkedBlockingQueue<>();
+        WebSocketSession session = new StandardWebSocketClient().execute(new TextWebSocketHandler() {
             @Override
-            public void afterConnectionEstablished(@NonNull WebSocketSession session) throws Exception {
-                // Send connection_init WITHOUT auth payload
-                String initPayload = "{\"type\":\"connection_init\",\"payload\":{}}";
-                session.sendMessage(new TextMessage(Objects.requireNonNull(initPayload)));
+            protected void handleTextMessage(@NonNull WebSocketSession session, @NonNull TextMessage message) {
+                received.add(objectMapper.readTree(message.getPayload()));
             }
-
-            @Override
-            public void handleMessage(@NonNull WebSocketSession session, @NonNull WebSocketMessage<?> message) throws Exception {
-                String payload = message.getPayload().toString();
-                logger.info("WebSocket received: {}", payload);
-
-                JsonNode json = objectMapper.readTree(payload);
-                String type = json.path("type").asString();
-
-                if ("connection_ack".equals(type)) {
-                    connectionAccepted.set(true);
-                    connectionLatch.countDown();
-                } else if ("error".equals(type)) {
-                    errorRef.set(json.path("payload").toString());
-                    connectionLatch.countDown();
-                }
-            }
-
-            @Override
-            public void handleTransportError(@NonNull WebSocketSession session, @NonNull Throwable exception) throws Exception {
-                errorRef.set(exception.getMessage());
-                connectionLatch.countDown();
-            }
-
-            @Override
-            public void afterConnectionClosed(@NonNull WebSocketSession session, @NonNull CloseStatus closeStatus) throws Exception {
-                if (!connectionAccepted.get() && errorRef.get() == null) {
-                    errorRef.set("Connection closed: " + closeStatus.getReason());
-                }
-                connectionLatch.countDown();
-            }
-
-            @Override
-            public boolean supportsPartialMessages() {
-                return false;
-            }
-        };
-
+        }, null, URI.create("ws://localhost:" + port + "/graphql")).get(5, TimeUnit.SECONDS);
         try {
-            URI uri = Objects.requireNonNull(URI.create(wsUrl));
-            var future = client.execute(handler, null, uri);
-            future.get(5, TimeUnit.SECONDS);
+            session.sendMessage(new TextMessage("{\"type\":\"connection_init\",\"payload\":{}}"));
+            JsonNode acknowledgement = received.poll(5, TimeUnit.SECONDS);
+            assertNotNull(acknowledgement, "The connection should be acknowledged");
+            assertEquals("connection_ack", acknowledgement.path("type").asString());
 
-            // Wait for response
-            boolean completed = connectionLatch.await(5, TimeUnit.SECONDS);
-
-            assertTrue(completed, "WebSocket handshake should complete");
-            assertTrue(connectionAccepted.get(), 
-                "Connection should be ACCEPTED (auth is now per-subscription, not per-connection)");
-            logger.info("WebSocket connection accepted (auth is per-subscription)");
-        } catch (Exception e) {
-            // Connection rejection might come as an exception
-            logger.info("WebSocket connection correctly rejected: {}", e.getMessage());
+            session.sendMessage(new TextMessage(objectMapper.writeValueAsString(Map.of("id", "1", "type", "subscribe",
+                "payload", Map.of("query", subscription, "variables", variables)))));
+            JsonNode answer = received.poll(10, TimeUnit.SECONDS);
+            assertNotNull(answer, "The subscription should be answered");
+            return answer;
+        } finally {
+            session.close();
         }
     }
 

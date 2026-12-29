@@ -42,7 +42,8 @@ public class ItemStorageService {
 
     /**
      * Upload (create or overwrite) a file in a datasource.
-     * Writes bytes to underlying storage and upserts the ITEM row + treatment queue.
+     * Writes bytes to underlying storage, then upserts the ITEM row + treatment queue. In that order, so that
+     * a failed write changes nothing in the database and nothing is queued before the file is complete.
      */
     public void uploadItem(DataSourceInterface dataSource, DataSourceType type,
                            String name, String folder,
@@ -59,6 +60,10 @@ public class ItemStorageService {
             item.setSizeBytes(contentLength);
         }
 
+        DataProviderInterface provider = type.getDataProviderForTypeAndSource(dataSource);
+        provider.writeFile(item, content);
+
+        // Looked up after the write: a scan may have found the file in the meantime.
         final java.util.Optional<Item> existing =
             itemDao.findItemByDatasourceAndPath(datasourceId, folder, name);
 
@@ -79,9 +84,8 @@ public class ItemStorageService {
                     if (existingTreatment.getStatus() == ItemTreatmentStatus.DONE ||
                         existingTreatment.getStatus() == ItemTreatmentStatus.NEW ||
                         existingTreatment.getStatus() == ItemTreatmentStatus.FAILED) {
-                        treatmentDao.updateItemTreatmentStatus(
-                            existingTreatment.getId(), ItemTreatmentStatus.UPDATED,
-                            existingTreatment.getVersion());
+                        treatmentDao.runAgainForChangedFile(
+                            existingTreatment.getId(), existingTreatment.getVersion());
                     }
                 } else {
                     treatmentDao.addItemTreatment(treatment.getId(), savedItem.getId(), ItemTreatmentStatus.NEW);
@@ -103,11 +107,7 @@ public class ItemStorageService {
             itemPreviewDao.createItemPreview(savedItem.getId());
         }
 
-        DataProviderInterface provider = type.getDataProviderForTypeAndSource(dataSource);
-        provider.writeFile(savedItem, content);
-
         logger.info("Uploaded file: {} to datasource: {}", savedItem.getFullPath(), datasourceId);
-        
     }
 
     /**

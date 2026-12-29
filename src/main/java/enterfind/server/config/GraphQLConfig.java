@@ -11,6 +11,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.graphql.execution.DataFetcherExceptionResolverAdapter;
 import org.springframework.graphql.execution.ErrorType;
 import org.springframework.graphql.execution.RuntimeWiringConfigurer;
+import org.springframework.graphql.execution.SubscriptionExceptionResolver;
+import org.springframework.graphql.execution.SubscriptionExceptionResolverAdapter;
 import org.springframework.graphql.server.WebGraphQlInterceptor;
 import org.jspecify.annotations.NonNull;
 
@@ -51,68 +53,84 @@ public class GraphQLConfig {
         return new DataFetcherExceptionResolverAdapter() {
             @Override
             protected GraphQLError resolveToSingleError(@NonNull Throwable ex, @NonNull DataFetchingEnvironment env) {
-                if (ex instanceof NotFoundException) {
-                    Map<String, Object> extensions = new HashMap<>();
-                    extensions.put("errorType", "NOT_FOUND");
-                    extensions.put("errorCode", "RESOURCE_NOT_FOUND");
-                    
-                    return GraphqlErrorBuilder.newError(env)
-                            .message(ex.getMessage())
-                            .errorType(ErrorType.NOT_FOUND)
-                            .extensions(extensions)
-                            .build();
-                } else if (ex instanceof InvalidArgumentException) {
-                    Map<String, Object> extensions = new HashMap<>();
-                    extensions.put("errorType", "INVALID_ARGUMENT");
-                    extensions.put("errorCode", "BAD_REQUEST");
-                    
-                    return GraphqlErrorBuilder.newError(env)
-                            .message(ex.getMessage())
-                            .errorType(ErrorType.BAD_REQUEST)
-                            .extensions(extensions)
-                            .build();
-                } else if (ex instanceof SystemIssueException) {
-                    Map<String, Object> extensions = new HashMap<>();
-                    extensions.put("errorType", "SYSTEM_ISSUE");
-                    extensions.put("errorCode", "INTERNAL_ERROR");
-
-                    return GraphqlErrorBuilder.newError(env)
-                            .message(ex.getMessage())
-                            .errorType(ErrorType.INTERNAL_ERROR)
-                            .extensions(extensions)
-                            .build();
-                } else if (ex instanceof SecurityException) {
-                    Map<String, Object> extensions = new HashMap<>();
-                    String message = ex.getMessage();
-                    
-                    // Distinguish between authentication errors (not logged in / invalid credentials) and 
-                    // authorization errors (logged in but insufficient permissions or disabled account)
-                    boolean isAuthenticationError = message != null && 
-                        (message.contains("Authentication required") || 
-                         message.contains("Invalid") || 
-                         message.contains("expired"));
-                    
-                    if (isAuthenticationError) {
-                        extensions.put("errorType", "UNAUTHORIZED");
-                        extensions.put("errorCode", "AUTHENTICATION_REQUIRED");
-                        return GraphqlErrorBuilder.newError(env)
-                                .message(message)
-                                .errorType(ErrorType.UNAUTHORIZED)
-                                .extensions(extensions)
-                                .build();
-                    } else {
-                        // Authorization error - user is authenticated but lacks permission or account is disabled
-                        extensions.put("errorType", "FORBIDDEN");
-                        extensions.put("errorCode", "INSUFFICIENT_PERMISSIONS");
-                        return GraphqlErrorBuilder.newError(env)
-                                .message(message)
-                                .errorType(ErrorType.FORBIDDEN)
-                                .extensions(extensions)
-                                .build();
-                    }
-                }
-                return null;
+                return toGraphQLError(ex, GraphqlErrorBuilder.newError(env));
             }
         };
+    }
+
+    /** Subscriptions don't use the resolver above. Without this one, every failure is a "Subscription error". */
+    @Bean
+    public SubscriptionExceptionResolver subscriptionExceptionResolver() {
+        return new SubscriptionExceptionResolverAdapter() {
+            @Override
+            protected GraphQLError resolveToSingleError(@NonNull Throwable ex) {
+                return toGraphQLError(ex, GraphqlErrorBuilder.newError());
+            }
+        };
+    }
+
+    /** @return null for an exception that isn't meant for the client, which then gets a generic error */
+    private static GraphQLError toGraphQLError(Throwable ex, GraphqlErrorBuilder<?> error) {
+        if (ex instanceof NotFoundException) {
+            Map<String, Object> extensions = new HashMap<>();
+            extensions.put("errorType", "NOT_FOUND");
+            extensions.put("errorCode", "RESOURCE_NOT_FOUND");
+
+            return error
+                    .message(ex.getMessage())
+                    .errorType(ErrorType.NOT_FOUND)
+                    .extensions(extensions)
+                    .build();
+        } else if (ex instanceof InvalidArgumentException) {
+            Map<String, Object> extensions = new HashMap<>();
+            extensions.put("errorType", "INVALID_ARGUMENT");
+            extensions.put("errorCode", "BAD_REQUEST");
+
+            return error
+                    .message(ex.getMessage())
+                    .errorType(ErrorType.BAD_REQUEST)
+                    .extensions(extensions)
+                    .build();
+        } else if (ex instanceof SystemIssueException) {
+            Map<String, Object> extensions = new HashMap<>();
+            extensions.put("errorType", "SYSTEM_ISSUE");
+            extensions.put("errorCode", "INTERNAL_ERROR");
+
+            return error
+                    .message(ex.getMessage())
+                    .errorType(ErrorType.INTERNAL_ERROR)
+                    .extensions(extensions)
+                    .build();
+        } else if (ex instanceof SecurityException) {
+            Map<String, Object> extensions = new HashMap<>();
+            String message = ex.getMessage();
+
+            // Distinguish between authentication errors (not logged in / invalid credentials) and
+            // authorization errors (logged in but insufficient permissions or disabled account)
+            boolean isAuthenticationError = message != null &&
+                (message.contains("Authentication required") ||
+                 message.contains("Invalid") ||
+                 message.contains("expired"));
+
+            if (isAuthenticationError) {
+                extensions.put("errorType", "UNAUTHORIZED");
+                extensions.put("errorCode", "AUTHENTICATION_REQUIRED");
+                return error
+                        .message(message)
+                        .errorType(ErrorType.UNAUTHORIZED)
+                        .extensions(extensions)
+                        .build();
+            } else {
+                // Authorization error - user is authenticated but lacks permission or account is disabled
+                extensions.put("errorType", "FORBIDDEN");
+                extensions.put("errorCode", "INSUFFICIENT_PERMISSIONS");
+                return error
+                        .message(message)
+                        .errorType(ErrorType.FORBIDDEN)
+                        .extensions(extensions)
+                        .build();
+            }
+        }
+        return null;
     }
 }

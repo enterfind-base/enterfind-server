@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 
 import org.slf4j.Logger;
@@ -27,6 +28,8 @@ import tools.jackson.databind.ObjectMapper;
 import enterfind.server.dao.DataSourceDao;
 import enterfind.server.dao.Schema;
 import enterfind.server.dao.SearchDAO;
+import enterfind.server.dao.SearchMode;
+import enterfind.server.dao.SearchSortField;
 import enterfind.server.dao.SortDirection;
 import enterfind.server.dao.SystemSettingsDao;
 import enterfind.server.dao.FaceDao;
@@ -39,6 +42,8 @@ import enterfind.server.mcp.McpGraphQlContext;
 import enterfind.server.exception.InvalidArgumentException;
 import enterfind.server.exception.NotFoundException;
 import enterfind.server.model.About;
+import enterfind.server.model.AiCapability;
+import enterfind.server.model.AiCapabilityStatus;
 import enterfind.server.model.AiProvider;
 import enterfind.server.model.AiSearchInterpretation;
 import enterfind.server.model.CronExplanation;
@@ -77,8 +82,13 @@ import enterfind.server.scan.treatment.FaceEmbeddingModelService;
 import enterfind.server.security.AuthContext;
 import enterfind.server.service.AiProviderFactory;
 import enterfind.server.service.AiService;
+import enterfind.server.service.EmbeddingModelService;
+import enterfind.server.service.EmbeddingModelService.EmbeddingModelChange;
 import enterfind.server.service.AuthenticationService;
 import enterfind.server.service.ItemStorageService;
+import enterfind.server.service.SemanticSearchService;
+import enterfind.server.service.SemanticSearchStatusService;
+import enterfind.server.service.SemanticSearchStatusService.SemanticSearchStatus;
 import enterfind.server.util.ProfileHelper;
 import reactor.core.publisher.Flux;
 
@@ -107,6 +117,9 @@ public class GraphQLController {
     private final FaceEmbeddingModelService faceEmbeddingModelService;
     private final FaceGroupDao faceGroupDao;
     private final FaceDao faceDao;
+    private final SemanticSearchStatusService semanticSearchStatusService;
+    private final EmbeddingModelService embeddingModelService;
+    private final SemanticSearchService semanticSearchService;
 
     @Value("${spring.application.name:enterfind-server}")
     private String applicationName;
@@ -124,7 +137,10 @@ public class GraphQLController {
                            AiProviderFactory aiProviderFactory, AuthContext authContext,
                            AiQueryBudgetTracker aiQueryBudgetTracker,
                            FaceEmbeddingModelService faceEmbeddingModelService,
-                           FaceGroupDao faceGroupDao, FaceDao faceDao) {
+                           FaceGroupDao faceGroupDao, FaceDao faceDao,
+                           SemanticSearchStatusService semanticSearchStatusService,
+                           EmbeddingModelService embeddingModelService,
+                           SemanticSearchService semanticSearchService) {
         this.profileHelper = profileHelper;
         this.dataSourceDao = dataSourceDao;
         this.itemStorageService = itemStorageService;
@@ -142,6 +158,9 @@ public class GraphQLController {
         this.faceEmbeddingModelService = faceEmbeddingModelService;
         this.faceGroupDao = faceGroupDao;
         this.faceDao = faceDao;
+        this.semanticSearchStatusService = semanticSearchStatusService;
+        this.embeddingModelService = embeddingModelService;
+        this.semanticSearchService = semanticSearchService;
     }
 
     // ================= Face embedding model + identity GraphQL API =================
@@ -197,6 +216,47 @@ public class GraphQLController {
     /** GraphQL view of the face embedding model status; mode is a plain String for the schema. */
     public record FaceEmbeddingModelStatus(String mode, String url, int outputDim, int enabledDatasourceCount,
             double threshold, double derivedThreshold) {}
+
+    // ================= Semantic search setup GraphQL API =================
+
+    /** Open to every user, unlike the mutations: the search page needs it to offer semantic mode. */
+    @QueryMapping
+    public SemanticSearchStatus semanticSearchStatus(@Argument String token) {
+        checkSchemaReady();
+        authContext.requireReader(token);
+        return semanticSearchStatusService.currentStatus();
+    }
+
+    @MutationMapping
+    public SemanticSearchStatus enableSemanticSearch(@Argument String token) {
+        checkSchemaReady();
+        authContext.requireMutationAdmin(token);
+        return semanticSearchStatusService.enable();
+    }
+
+    @MutationMapping
+    public SemanticSearchStatus checkSemanticSearch(@Argument String token) {
+        checkSchemaReady();
+        authContext.requireMutationAdmin(token);
+        return semanticSearchStatusService.check();
+    }
+
+    @QueryMapping
+    public int pendingDocuments(@Argument String token, @Argument SearchMode searchMode) {
+        checkSchemaReady();
+        authContext.requireReader(token);
+        SearchMode mode = searchMode == null ? SearchMode.KEYWORD : searchMode;
+        return treatmentDao.countPendingItems(mode.textTreatments());
+    }
+
+    /** Null if the data source doesn't have the treatment. */
+    @SchemaMapping(typeName = "DataSourceStats", field = "semanticSearchDocuments")
+    public TreatmentDao.Progress getSemanticSearchDocuments(DataSourceStats stats) {
+        return treatmentDao.getTreatment(stats.dataSourceId(), Treatments.EMBEDDINGS)
+            .map(it -> treatmentDao.getProgress(Treatments.EMBEDDINGS, stats.dataSourceId()))
+            .orElse(null);
+    }
+
     // ================= User Settings GraphQL API =================
     @QueryMapping
     public UserSetting userSetting(@Argument String token, @Argument String settingName) {
@@ -268,17 +328,58 @@ public class GraphQLController {
         checkSchemaReady();
         authContext.requireMutationAdmin(token);
         AiSettingName enumName = AiSettingName.fromString(settingName);
+        if (AiSettingName.EMBEDDING.contains(enumName)) {
+            throw new InvalidArgumentException(enumName + " can only be changed with changeEmbeddingModel");
+        }
         if (enumName == AiSettingName.AI_PROVIDER) {
+            AiProvider provider;
             try {
-                AiProvider.valueOf(value);
+                provider = AiProvider.valueOf(value);
             } catch (IllegalArgumentException e) {
                 throw new InvalidArgumentException("Unknown AI provider: " + value);
+            }
+            if (embeddingModelService.wouldChangeModel(provider)) {
+                throw new InvalidArgumentException("Choosing " + value + " also changes the embedding model, which "
+                        + "means that every document is processed again. Use changeEmbeddingModel");
             }
         }
         systemSettingsDao.setSetting(enumName, value);
         aiProviderFactory.clearCache();
+        semanticSearchStatusService.settingsChanged();
         return new UserSetting(enumName.toString(), value);
     }
+
+    @MutationMapping
+    public EmbeddingModelChange changeEmbeddingModel(@Argument String token, @Argument AiProvider provider,
+            @Argument String modelName, @Argument String queryPrefix, @Argument Boolean confirmed) {
+        checkSchemaReady();
+        authContext.requireMutationAdmin(token);
+        return embeddingModelService.change(provider, modelName, queryPrefix, Boolean.TRUE.equals(confirmed));
+    }
+
+    @QueryMapping
+    public AiCapabilities aiCapabilities(@Argument String token) {
+        checkSchemaReady();
+        authContext.requireAdmin(token);
+        return new AiCapabilities(aiProviderFactory.status(AiCapability.CHAT),
+                aiProviderFactory.status(AiCapability.EMBEDDINGS));
+    }
+
+    public record AiCapabilities(AiCapabilityStatus chat, AiCapabilityStatus embeddings) {}
+
+    @MutationMapping
+    public AiProviderTest testAiProvider(@Argument String token) {
+        checkSchemaReady();
+        authContext.requireAdmin(token);
+        aiQueryBudgetTracker.consumeOrThrow();
+        AiCapabilityStatus embeddings = aiProviderFactory.status(AiCapability.EMBEDDINGS);
+        Optional<String> problem = embeddings == AiCapabilityStatus.CONFIGURED
+                ? embeddingModelService.findProblem() : Optional.empty();
+        return new AiProviderTest(aiService.testChat(), new AiService.CapabilityTest(embeddings,
+                embeddings == AiCapabilityStatus.CONFIGURED ? problem.isEmpty() : null, problem.orElse(null)));
+    }
+
+    public record AiProviderTest(AiService.CapabilityTest chat, AiService.CapabilityTest embeddings) {}
 
     // ================= AI Helper (Multi-Provider) GraphQL API =================
     @MutationMapping
@@ -367,6 +468,8 @@ public class GraphQLController {
                             @Argument String name,
                             @Argument String folder,
                             @Argument String searchString,
+                            @Argument SearchMode searchMode,
+                            @Argument SearchSortField sortBy,
                             @Argument Integer skip,
                             @Argument Integer howmany,
                             @Argument SortDirection sortDirection) {
@@ -377,11 +480,20 @@ public class GraphQLController {
         int howmanyVal = (howmany == null) ? 100 : howmany;
         SortDirection direction = (sortDirection == null) ? SortDirection.DESC : sortDirection;
 
-        // Get the search results
-        List<Item> items = searchDAO.search(conds, name, folder, searchString, skipVal, howmanyVal, direction);
+        SearchMode mode = (searchMode == null) ? SearchMode.KEYWORD : searchMode;
+        SearchSortField sort = mode.sortBy(sortBy);
 
-        // Get the total count
-        int totalHits = searchDAO.countSearchResults(conds, name, folder, searchString);
+        List<Item> items;
+        int totalHits;
+        if (mode == SearchMode.SEMANTIC) {
+            SearchDAO.validatePaging(skipVal, howmanyVal);
+            List<Item> all = semanticSearchService.search(searchString, conds, name, folder, sort, direction);
+            items = all.stream().skip(skipVal).limit(howmanyVal).toList();
+            totalHits = all.size();
+        } else {
+            items = searchDAO.search(conds, name, folder, searchString, skipVal, howmanyVal, direction);
+            totalHits = searchDAO.countSearchResults(conds, name, folder, searchString);
+        }
 
         // Convert SearchConditionInput to SearchCondition for output
         List<SearchCondition> outputConditions = conds.stream()
@@ -389,7 +501,8 @@ public class GraphQLController {
             .toList();
 
         // Build and return the result (facets are now fetched separately via getFacets query)
-        return new SearchResult(outputConditions, name, folder, searchString, skipVal, howmanyVal, totalHits, direction, items);
+        return new SearchResult(outputConditions, name, folder, searchString, skipVal, howmanyVal, totalHits,
+            mode, sort, direction, items);
     }
 
     @QueryMapping
@@ -443,10 +556,14 @@ public class GraphQLController {
                                                      @Argument List<SearchConditionInput> searchConditions,
                                                      @Argument String name,
                                                      @Argument String folder,
-                                                     @Argument String searchString) {
+                                                     @Argument String searchString,
+                                                     @Argument SearchMode searchMode) {
         checkSchemaReady();
         authContext.requireReader(token);
         List<SearchConditionInput> conds = (searchConditions == null) ? List.of() : searchConditions;
+        if (searchMode == SearchMode.SEMANTIC) {
+            return semanticSearchService.attributeKeys(searchString, conds, name, folder);
+        }
         return searchDAO.getAvailableItemAttributeKeys(conds, name, folder, searchString);
     }
 
@@ -462,10 +579,14 @@ public class GraphQLController {
                                        @Argument List<SearchConditionInput> searchConditions,
                                        @Argument String name,
                                        @Argument String folder,
-                                       @Argument String searchString) {
+                                       @Argument String searchString,
+                                       @Argument SearchMode searchMode) {
         checkSchemaReady();
         authContext.requireReader(token);
         List<SearchConditionInput> conds = (searchConditions == null) ? List.of() : searchConditions;
+        if (searchMode == SearchMode.SEMANTIC) {
+            return semanticSearchService.facetValues(key, searchString, conds, name, folder);
+        }
         return searchDAO.getFacetValues(key, conds, name, folder, searchString);
     }
 
@@ -643,6 +764,11 @@ public class GraphQLController {
         DataSourceInterface dataSource = dataSourceDao.findByNameAndType(name, type)
             .orElseThrow(() -> new NotFoundException("Data source not found: " + name + " (" + type + ")"));
 
+        if (dataSource.getStatus() == DataSourceStatus.SCANNING) {
+            throw new InvalidArgumentException("Data source is being scanned, which would add items again."
+                    + " Clear it when the scan has finished: " + name + " (" + type + ")");
+        }
+
         String dataSourceId = type.extractDatasourceId(dataSource);
         return dataSourceDao.clearDataSourceData(dataSourceId);
     }
@@ -693,14 +819,12 @@ public class GraphQLController {
 
             String dataSourceId = input.getDataSourceType().extractDatasourceId(dataSource);
 
-            // Auto-enable what we can supply; block on what only the operator can decide. Recognition
-            // needs an embedding model we cannot choose or license for them, so enabling it without
-            // one is rejected outright rather than allowed-and-stalled — an unclaimable row is never
-            // created, so there is no stuck counter to explain.
-            if (input.getTreatment() == Treatments.FACE_RECOGNITION && !faceEmbeddingModelService.isReady()) {
-                throw new InvalidArgumentException(
-                    "Face recognition requires an embedding model. Configure one in Settings first.");
-            }
+            // Auto-enable what we can supply; block on what only the operator can decide or fix, such as
+            // an embedding model or pgvector. Rejecting is better than allowing and stalling: no row is
+            // created that can't be claimed, so there is no stuck counter to explain.
+            input.getTreatment().whyUnavailable().ifPresent(reason -> {
+                throw new InvalidArgumentException(reason);
+            });
 
             JsonNode config = null;
             if (input.getConfig() != null && !input.getConfig().isEmpty()) {
@@ -763,6 +887,12 @@ public class GraphQLController {
             return List.of();
         }
         return faceDao.getFacesByItemId(item.getId());
+    }
+
+    /** Read only when asked for: it needs the document's text. */
+    @SchemaMapping(typeName = "Item", field = "matchedChunk")
+    public String getMatchedChunk(Item item) {
+        return item.getSemanticMatch() == null ? null : semanticSearchService.matchedChunk(item.getSemanticMatch());
     }
 
     /**

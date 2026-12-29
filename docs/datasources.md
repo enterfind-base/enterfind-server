@@ -49,15 +49,17 @@ A scan walks the source and reconciles it with what Enterfind already knows:
 - Files that changed since last scan are marked **updated**.
 - Configured treatments then run against the items that need them.
 
-A source is **IDLE** when nothing is running and **SCANNING** while a scan is in progress. You can watch progress live on the source's stats: total item count, how many items sit in each treatment status, and how many previews remain to generate.
+A source is **SCANNING** while a scan is in progress, **PROCESSING** when the scan is over but its items are still being processed, and **IDLE** when neither is the case. You can watch progress live on the source's stats: total item count, how many items sit in each treatment status, and how many previews remain to generate.
 
 ### Scanning is incremental and safe to repeat
 
-Re-scanning doesn't reprocess everything from scratch — it picks up what's new or changed. Running a scan after adding files, or after enabling a new treatment, is the normal way to bring the index current. You can also **clear** a source's indexed data if you want to start its processing over, or **delete** the source entirely.
+Re-scanning doesn't reprocess everything from scratch — it picks up what's new or changed. Running a scan after adding files, or after enabling a new treatment, is the normal way to bring the index current. You can also **clear** a source's indexed data if you want to start its processing over, or **delete** the source entirely. Clearing has to wait until a running scan has finished.
 
 ### Scheduling
 
 Set a cron pattern on a source and Enterfind re-scans on that cadence — hourly, nightly, weekly, whatever the expression says. This is how you keep a live folder or bucket continuously current without manual scans. If cron syntax isn't at your fingertips, the [AI Helper](ai-helper.md) can translate "every night at 2am" into the expression, and explain an existing expression back to you in plain language.
+
+You don't have to scan a source once by hand first. A source that was never scanned is scanned at the first scheduled time after you created it. **Clearing** a source also clears its last scan, so if it has a schedule, it is normally scanned again within a minute or so.
 
 ## Testing a source before you commit
 

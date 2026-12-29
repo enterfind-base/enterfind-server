@@ -39,14 +39,16 @@ public class SavedQueryDao {
      * Create a new saved query for a user.
      * Name is auto-generated from query content.
      */
-    public SavedQuery create(String userId, String searchString, List<SearchCondition> queryConditions, SortDirection sortDirection) {
+    public SavedQuery create(String userId, String searchString, List<SearchCondition> queryConditions,
+            SearchMode searchMode, SearchSortField sortBy, SortDirection sortDirection) {
         String id = Utilities.generateHexId();
         LocalDateTime dateCreated = LocalDateTime.now();
-        String name = generateQueryName(searchString, queryConditions, sortDirection);
+        String name = generateQueryName(searchString, queryConditions, searchMode, sortBy, sortDirection);
 
         String sql = """
-            INSERT INTO SAVED_QUERIES (id, user_id, name, search_string, query_conditions, sort_direction, date_created)
-            VALUES (?, ?, ?, ?, ?::jsonb, ?, ?)
+            INSERT INTO SAVED_QUERIES
+                (id, user_id, name, search_string, query_conditions, search_mode, sort_by, sort_direction, date_created)
+            VALUES (?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
             """;
 
         String conditionsJson;
@@ -57,21 +59,23 @@ public class SavedQueryDao {
         }
 
         dbAccess.update(sql, id, userId, name, searchString, conditionsJson, 
-            sortDirection.name(), Timestamp.valueOf(dateCreated));
+            searchMode.name(), sortBy.name(), sortDirection.name(), Timestamp.valueOf(dateCreated));
 
-        return new SavedQuery(id, userId, name, searchString, queryConditions, sortDirection, dateCreated);
+        return new SavedQuery(id, userId, name, searchString, queryConditions, searchMode, sortBy, sortDirection,
+            dateCreated);
     }
 
     /**
      * Generate a human-readable name from query content.
      */
-    private String generateQueryName(String searchString, List<SearchCondition> queryConditions, SortDirection sortDirection) {
+    private String generateQueryName(String searchString, List<SearchCondition> queryConditions,
+            SearchMode searchMode, SearchSortField sortBy, SortDirection sortDirection) {
         StringBuilder name = new StringBuilder();
         
         // Add search string part
         if (searchString != null && !searchString.trim().isEmpty()) {
             String truncated = searchString.length() > 40 ? searchString.substring(0, 40) + "..." : searchString;
-            name.append("Search: ").append(truncated);
+            name.append(searchMode == SearchMode.SEMANTIC ? "Semantic: " : "Search: ").append(truncated);
         }
         
         // Add conditions part
@@ -92,8 +96,11 @@ public class SavedQueryDao {
             }
         }
         
-        // Add sort direction if not default
-        if (sortDirection != SortDirection.DESC) {
+        // Add the sort order if not default; a direction means nothing for relevance
+        if (searchMode == SearchMode.SEMANTIC && sortBy == SearchSortField.MODIFIED) {
+            name.append(" [by date]");
+        }
+        if (sortBy == SearchSortField.MODIFIED && sortDirection != SortDirection.DESC) {
             name.append(" [").append(sortDirection.name()).append("]");
         }
         
@@ -134,7 +141,8 @@ public class SavedQueryDao {
      */
     public Optional<SavedQuery> findById(String id) {
         String sql = """
-            SELECT id, user_id, name, search_string, query_conditions::text, sort_direction, date_created
+            SELECT id, user_id, name, search_string, query_conditions::text, search_mode, sort_by, sort_direction,
+                date_created
             FROM SAVED_QUERIES
             WHERE id = ?
             """;
@@ -152,7 +160,8 @@ public class SavedQueryDao {
      */
     public List<SavedQuery> findByUserId(String userId) {
         String sql = """
-            SELECT id, user_id, name, search_string, query_conditions::text, sort_direction, date_created
+            SELECT id, user_id, name, search_string, query_conditions::text, search_mode, sort_by, sort_direction,
+                date_created
             FROM SAVED_QUERIES
             WHERE user_id = ?
             ORDER BY date_created DESC
@@ -206,7 +215,9 @@ public class SavedQueryDao {
 
             SortDirection sortDirection = SortDirection.valueOf(sortDirectionStr);
 
-            return new SavedQuery(id, userId, name, searchString, queryConditions, sortDirection, dateCreated);
+            return new SavedQuery(id, userId, name, searchString, queryConditions,
+                SearchMode.valueOf(rs.getString("search_mode")), SearchSortField.valueOf(rs.getString("sort_by")),
+                sortDirection, dateCreated);
         }
     }
 }

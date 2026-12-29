@@ -47,7 +47,7 @@ public class UploadController {
 
     /**
      * Upload a file into an existing datasource.
-     * Inserts an ITEM row, writes the bytes to the underlying storage, then queues treatments.
+     * Writes the bytes to the underlying storage, then inserts or updates the ITEM row and queues treatments.
      */
     @PutMapping("/content/{dataSourceType}/{dataSourceName}/**")
     public ResponseEntity<Void> uploadFile(

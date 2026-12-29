@@ -9,6 +9,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.RowMapper;
@@ -215,6 +216,22 @@ public class DataSourceDao {
     }
 
     /**
+     * Sets every data source that isn't being scanned to PROCESSING or IDLE.
+     *
+     * @param withWork ids of the data sources to show as PROCESSING
+     * @return the number of data sources whose status changed
+     */
+    public int updateProcessingStatuses(Set<String> withWork) {
+        String[] ids = withWork.toArray(String[]::new);
+        return dbAccess.update("""
+                UPDATE DATA_SOURCES
+                SET status = CASE WHEN id = ANY(?) THEN 'PROCESSING' ELSE 'IDLE' END
+                WHERE status <> 'SCANNING'
+                  AND status <> CASE WHEN id = ANY(?) THEN 'PROCESSING' ELSE 'IDLE' END
+                """, ids, ids);
+    }
+
+    /**
      * Update status by name and type
      */
     public boolean updateStatusByNameAndType(String name, DataSourceType type, DataSourceStatus status) {
@@ -229,40 +246,32 @@ public class DataSourceDao {
     }
 
     /**
-     * Delete datasource by ID
-     */
-    public boolean deleteById(String id) {
-        String sql = "DELETE FROM DATA_SOURCES WHERE id = ?";
-        int rowsAffected = dbAccess.executeAdmin(sql, id);
-        return rowsAffected > 0;
-    }
-
-    /**
-     * Delete datasource by name and type
+     * Delete datasource by name and type, with everything in it.
+     *
+     * <p>Not atomic: items and folders go in batches that are committed one by one, and the data source
+     * itself last. After an interruption it is still there, partly emptied, and can be deleted again.
      */
     public boolean deleteByNameAndType(String name, DataSourceType type) {
-        String sql = "DELETE FROM DATA_SOURCES WHERE name = ? AND type = ?";
-        int rowsAffected = dbAccess.executeAdmin(sql, name, type.name());
-        return rowsAffected > 0;
+        Optional<String> id = findByNameAndType(name, type).map(type::extractDatasourceId);
+        if (id.isEmpty()) {
+            return false;
+        }
+        itemDao.deleteItemsByDatasource(id.get());
+        itemDao.deleteFoldersByDatasource(id.get());
+        // Without a timeout, because this also takes what a scan running meanwhile has added.
+        return dbAccess.executeAdmin("DELETE FROM DATA_SOURCES WHERE id = ?", id.get()) > 0;
     }
 
     /**
      * Clear all data for a datasource (items, folders, and their treatments) while keeping the datasource definition.
+     * Not atomic; can be run again after an interruption. Callers make sure that no scan is running, which
+     * would add items again.
      * Returns the count of deleted items.
      */
     public int clearDataSourceData(String id) {
-        // Delete all items for this datasource (cascade will delete item_treatments and item_treatment_results)
-        String deleteItemsSql = "DELETE FROM ITEMS WHERE datasource_id = ?";
-        int itemsDeleted = dbAccess.executeAdmin(deleteItemsSql, id);
-        
-        // Delete all folders for this datasource
-        String deleteFoldersSql = "DELETE FROM FOLDERS WHERE datasource_id = ?";
-        dbAccess.executeAdmin(deleteFoldersSql, id);
-        
-        // Reset the last scanned date to null
-        String resetLastScannedSql = "UPDATE DATA_SOURCES SET date_last_scanned = NULL WHERE id = ?";
-        dbAccess.executeAdmin(resetLastScannedSql, id);
-        
+        int itemsDeleted = itemDao.deleteItemsByDatasource(id);
+        itemDao.deleteFoldersByDatasource(id);
+        dbAccess.update("UPDATE DATA_SOURCES SET date_last_scanned = NULL WHERE id = ?", id);
         return itemsDeleted;
     }
 
@@ -370,7 +379,7 @@ public class DataSourceDao {
         // those folders' contents are stale; the scan log names the paths and the reasons.
         int foldersWithProblems = itemDao.countFoldersWithProblems(datasourceId);
 
-        return new DataSourceStats(totalItems != null ? totalItems : 0, treatmentStatusCounts, 
+        return new DataSourceStats(datasourceId, totalItems != null ? totalItems : 0, treatmentStatusCounts,
                                     dataSourceStatus, dateLastScanned, previewsToDo != null ? previewsToDo : 0,
                                     foldersWithProblems);
     }

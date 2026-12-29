@@ -453,12 +453,7 @@ class SearchDaoTest extends BaseDatabaseTest {
         cond.setValue("text.txt");
         List<SearchConditionInput> conditions = List.of(cond);
         List<Item> results = searchDao.search(conditions, null, null, null, 0, 100);
-        // Should find items, but none should be named "text.txt"
-        assertTrue(results.size() > 0, "Should find items with names not equal to 'text.txt'");
-        for (Item item : results) {
-            assertFalse("text.txt".equals(item.getName()),
-                "Item name '" + item.getName() + "' should not be 'text.txt'");
-        }
+        assertEquals(allNamesExcept("text.txt"), names(results));
     }
 
     @Test
@@ -481,12 +476,14 @@ class SearchDaoTest extends BaseDatabaseTest {
         cond.setValue("ocrable");
         List<SearchConditionInput> conditions = List.of(cond);
         List<Item> results = searchDao.search(conditions, null, null, null, 0, 100);
-        // All results should have names that are alphabetically less than "ocrable"
-        assertTrue(results.size() > 0, "Should find items with names less than 'ocrable'");
-        for (Item item : results) {
-            assertTrue(item.getName().compareTo("ocrable") < 0, 
-                "Item name '" + item.getName() + "' should be alphabetically less than 'ocrable'");
-        }
+        // Upper case sorts before lower case, so "USGS..." is less
+        assertEquals(List.of(
+                "5487581_Mikhail_Garber_5644739_202009291103_Resume.pdf",
+                "98594ed9-8559-4607-a0c0-b4ce7df43a26-2020-10-06T15_00_00.000Z_4.jpeg",
+                "USGS Mineral Commodity Summaries 2025 (Abrasives-Copper).pdf",
+                "beam.jpg", "comma-file.txt",
+                "file_at_level1.txt", "file_at_level2.txt", "file_at_level3.txt"),
+            names(results));
     }
 
     @Test
@@ -499,12 +496,7 @@ class SearchDaoTest extends BaseDatabaseTest {
         cond.setValue("ocrable");
         List<SearchConditionInput> conditions = List.of(cond);
         List<Item> results = searchDao.search(conditions, null, null, null, 0, 100);
-        // All results should have names that are alphabetically greater than "ocrable"
-        assertTrue(results.size() > 0, "Should find items with names greater than 'ocrable'");
-        for (Item item : results) {
-            assertTrue(item.getName().compareTo("ocrable") > 0, 
-                "Item name '" + item.getName() + "' should be alphabetically greater than 'ocrable'");
-        }
+        assertEquals(List.of("ocrable.jpg", "ocrable.pdf", "placeholder-binary.exe", "text.txt"), names(results));
     }
 
     @Test
@@ -950,50 +942,33 @@ class SearchDaoTest extends BaseDatabaseTest {
 
     @Test
     public void testSearchWithMultipleConditions() {
-        // This test verifies that multiple search conditions work correctly
-        // Each condition should be matched against different rows in ITEM_TREATMENT_RESULTS
-        // Bug fix: Previously all conditions were put in a single EXISTS subquery,
-        // which would fail because a single row can't match multiple different keys
-        
-        // Create two conditions: name and path (which are different keys in ITEM_TREATMENT_RESULTS)
-        SearchConditionInput nameCond = new SearchConditionInput();
-        nameCond.setName("name");
-        nameCond.setOperation(SearchOperation.LIKE);
-        nameCond.setValue("%Mineral%");  // FTS match for "Mineral"
+        // Different keys are different rows in ITEM_TREATMENT_RESULTS, so each condition needs its own
+        // EXISTS: no single row could match both. Each also finds files that the other doesn't, so that
+        // neither OR nor dropping a condition would pass.
+        SearchConditionInput name = cond("name", SearchOperation.LIKE, ".txt");
+        SearchConditionInput path = cond("path", SearchOperation.LIKE, "subf");
 
-        SearchConditionInput typeCond = new SearchConditionInput();
-        typeCond.setName("name");
-        typeCond.setOperation(SearchOperation.LIKE);
-        typeCond.setValue("%Commodity%");  // FTS match for "Commodity"
-
-        List<SearchConditionInput> conditions = List.of(nameCond, typeCond);
-        List<Item> results = searchDao.search(conditions, null, null, null, 0, 100);
-
-        // Should find "USGS Mineral Commodity Summaries 2025 (Abrasives-Copper).pdf" which has both words in name
-        assertTrue(results.size() >= 1, "Should find at least 1 file matching both conditions");
+        assertEquals(List.of("comma-file.txt", "file_at_level1.txt", "file_at_level2.txt", "file_at_level3.txt", "text.txt"),
+            names(searchDao.search(List.of(name), null, null, null, 0, 100)));
+        assertEquals(List.of("beam.jpg", "text.txt"),
+            names(searchDao.search(List.of(path), null, null, null, 0, 100)));
+        assertEquals(List.of("text.txt"),
+            names(searchDao.search(List.of(name, path), null, null, null, 0, 100)));
     }
 
     @Test
     public void testSearchWithMultipleConditionsSameKey() {
-        // Test with multiple conditions on the same key - should use AND logic
-        // This will also test that separate EXISTS clauses are generated
-        SearchConditionInput cond1 = new SearchConditionInput();
-        cond1.setName("name");
-        cond1.setOperation(SearchOperation.LIKE);
-        cond1.setValue("%USGS%");  // FTS searches for word "USGS"
+        // As above, for two conditions on one key
+        SearchConditionInput pdf = cond("name", SearchOperation.LIKE, ".pdf");
+        SearchConditionInput ocrable = cond("name", SearchOperation.LIKE, "ocrable");
 
-        SearchConditionInput cond2 = new SearchConditionInput();
-        cond2.setName("name");
-        cond2.setOperation(SearchOperation.LIKE);
-        cond2.setValue("%Summaries%");  // FTS searches for word "Summaries"
-
-        List<SearchConditionInput> conditions = List.of(cond1, cond2);
-        List<Item> results = searchDao.search(conditions, null, null, null, 0, 100);
-
-        // Should find "USGS Mineral Commodity Summaries 2025 (Abrasives-Copper).pdf" which has both "USGS" and "Summaries"
-        assertTrue(results.size() >= 1, "Should find at least 1 file matching both conditions");
-        assertTrue(results.stream().anyMatch(item -> item.getName().contains("USGS")),
-            "Results should include the USGS Mineral Commodity Summaries file");
+        assertEquals(List.of("5487581_Mikhail_Garber_5644739_202009291103_Resume.pdf",
+                "USGS Mineral Commodity Summaries 2025 (Abrasives-Copper).pdf", "ocrable.pdf"),
+            names(searchDao.search(List.of(pdf), null, null, null, 0, 100)));
+        assertEquals(List.of("ocrable.jpg", "ocrable.pdf"),
+            names(searchDao.search(List.of(ocrable), null, null, null, 0, 100)));
+        assertEquals(List.of("ocrable.pdf"),
+            names(searchDao.search(List.of(pdf, ocrable), null, null, null, 0, 100)));
     }
 
     @Test

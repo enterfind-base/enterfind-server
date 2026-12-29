@@ -386,6 +386,9 @@
                     </div>
                 </div>
 
+                <!-- Semantic search progress; shown for a source with the Embeddings treatment -->
+                <p id="semanticProgress" class="progress-note" style="display: none;"></p>
+
                 <!-- Treatments Card -->
                 <div class="card">
                     <div class="card-header">
@@ -468,6 +471,7 @@
             addDataSourceTreatment,
             removeDataSourceTreatment,
             getFaceEmbeddingModel,
+            getSemanticSearchStatus,
             testDataSource,
             isAiConfigured,
             interpretCronExpression,
@@ -968,6 +972,9 @@
         // without one, and an already-enabled recognition treatment stalls until one exists.
         let faceModelReady = false;
 
+        // Likewise, EMBEDDINGS can be enabled only while semantic search is ready, and pauses when it isn't.
+        let semanticSearchReady = false;
+
         async function loadTreatments() {
             try {
                 try {
@@ -975,6 +982,11 @@
                     faceModelReady = faceModel && faceModel.mode !== 'NONE';
                 } catch (e) {
                     faceModelReady = false;
+                }
+                try {
+                    semanticSearchReady = (await getSemanticSearchStatus()).status === 'READY';
+                } catch (e) {
+                    semanticSearchReady = false;
                 }
                 const treatments = await getDataSourceTreatments(sourceName, sourceType);
                 renderTreatments(treatments);
@@ -1023,6 +1035,16 @@
             $('statInProgress').textContent = (statusMap['INPROGRESS'] || 0).toLocaleString();
             $('statDone').textContent = (statusMap['DONE'] || 0).toLocaleString();
             $('statFailed').textContent = (statusMap['FAILED'] || 0).toLocaleString();
+            renderSemanticProgress(stats);
+        }
+
+        function renderSemanticProgress({ totalItems, semanticSearchDocuments: documents }) {
+            $('semanticProgress').style.display = documents ? 'block' : 'none';
+            if (!documents) return;
+            const total = documents.done + documents.pending;
+            $('semanticProgress').textContent = total === 0 && totalItems > 0
+                ? 'Semantic search: no documents ready. Existing items are processed from the next scan on.'
+                : `Semantic search: ${documents.done.toLocaleString()} of ${total.toLocaleString()} documents ready`;
         }
 
         // Subscription management
@@ -1114,7 +1136,8 @@
                 // The checkbox is only blocked from being *turned on*; an already-enabled treatment
                 // stays interactive (so it can be removed) but shows a blocker beside its stalled count.
                 const recognitionBlocked = treatment.name === 'FACE_RECOGNITION' && !faceModelReady;
-                const disableToggle = isRequired || (recognitionBlocked && !isEnabled);
+                const embeddingsBlocked = treatment.name === 'EMBEDDINGS' && !semanticSearchReady;
+                const disableToggle = isRequired || ((recognitionBlocked || embeddingsBlocked) && !isEnabled);
 
                 return `
                     <div class="treatment-item">
@@ -1133,11 +1156,30 @@
                                 ${isEnabled && dateAdded ? `<div class="treatment-date">Added: ${formatDate(dateAdded)}</div>` : ''}
                                 ${isRequired ? '<div class="treatment-required">⚠ Required (always enabled)</div>' : ''}
                                 ${recognitionBlocked ? '<div class="treatment-required">⚠ Requires an embedding model — <a href="settings.html">configure in Settings</a>' + (isEnabled ? ' (recognition is paused: no model selected)' : '') + '</div>' : ''}
+                                ${embeddingsBlocked ? '<div class="treatment-required">⚠ Requires semantic search — <a href="settings.html">set it up in Settings</a>' + (isEnabled ? ' (processing is paused until it is ready again)' : '') + '</div>' : ''}
                             </div>
                         </label>
                     </div>
                 `;
             }).join('');
+        }
+
+        // What else goes, or runs again, when a treatment is removed. Mirrors the dependencies the
+        // server declares in Treatments.
+        function describeRemoval(treatment) {
+            const isOn = name => $(`treatment_${name}`)?.checked;
+            if (treatment === 'FACE_DETECTION') {
+                return ' Face recognition depends on it and will be removed as well.';
+            }
+            if ((treatment === 'CONTENT' || treatment === 'OCR') && isOn('EMBEDDINGS')) {
+                return isOn(treatment === 'CONTENT' ? 'OCR' : 'CONTENT')
+                    ? ' Embeddings uses its text, so the affected documents will be processed again for semantic search.'
+                    : ' Embeddings depends on it and will be removed as well.';
+            }
+            if (treatment === 'EMBEDDINGS') {
+                return ' Semantic search will no longer find the documents in this data source.';
+            }
+            return '';
         }
 
         // Handle treatment checkbox toggle
@@ -1155,11 +1197,8 @@
                     // Add treatment
                     await addDataSourceTreatment(sourceName, sourceType, treatment);
                 } else {
-                    // Remove treatment (with confirmation). Removing detection removes recognition
-                    // with it, since recognition consumes detection's output — say so.
-                    const extra = treatment === 'FACE_DETECTION'
-                        ? ' Face recognition depends on it and will be removed as well.'
-                        : '';
+                    // Remove treatment (with confirmation), saying what goes with it.
+                    const extra = describeRemoval(treatment);
                     if (!await showConfirm(`Remove "${label}" treatment? This will delete all existing results for this treatment.${extra}`)) {
                         checkbox.checked = true; // Revert checkbox
                         checkbox.disabled = false;
@@ -1170,6 +1209,7 @@
                 
                 // Reload treatments to update UI with dates, etc.
                 await loadTreatments();
+                await loadStats();
             } catch (error) {
                 // Revert checkbox on error
                 checkbox.checked = !isChecked;
@@ -1295,7 +1335,8 @@
         function formatStatus(status) {
             const statusConfig = {
                 'IDLE': { label: 'Idle', class: 'status-idle' },
-                'SCANNING': { label: 'Scanning', class: 'status-scanning' }
+                'SCANNING': { label: 'Scanning', class: 'status-scanning' },
+                'PROCESSING': { label: 'Processing', class: 'status-processing' }
             };
             const config = statusConfig[status] || { label: status, class: 'status-unknown' };
             return `<span class="status-badge ${config.class}">${escapeHtml(config.label)}</span>`;

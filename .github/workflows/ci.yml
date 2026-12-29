@@ -65,7 +65,7 @@ jobs:
       # Mounted at /root/.enterfind/models, so this cache IS the model cache directory.
       #
       # The key must list every file that declares a model URL or pinned hash: the embedding model
-      # URL lives in FaceEmbeddingModelService and the detector pins in their own handlers. Getting
+      # URL lives in FaceEmbeddingModelService and the detector and text embedding pins in their own classes. Getting
       # this wrong is only a cache-hit-rate question, not a
       # correctness one: cache directories are named for the SHA-256 of their contents, so a stale
       # cache can only cost a re-download — it can never hand back the wrong weights.
@@ -73,7 +73,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /tmp/enterfind-models-cache
-          key: models-${{ runner.os }}-${{ hashFiles('**/FaceEmbeddingModelService.java', '**/FaceDetectionTreatmentHandler.java', '**/ObjectDetectionTreatmentHandler.java', '**/FaceRecognitionTreatmentIntegrationTest.java') }}
+          key: models-${{ runner.os }}-${{ hashFiles('**/FaceEmbeddingModelService.java', '**/FaceDetectionTreatmentHandler.java', '**/ObjectDetectionTreatmentHandler.java', '**/BuiltInTextEmbeddingModel.java', '**/FaceRecognitionTreatmentIntegrationTest.java') }}
           restore-keys: |
             models-${{ runner.os }}-
 

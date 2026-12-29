@@ -76,11 +76,13 @@ Enable it on a data source and scan. OCR has no options of its own; the recognit
 
 ## Removing it
 
-Removing the OCR treatment from a data source also removes the data it produced: the recognized text it contributed for that source's items is deleted along with the treatment. Those scans stop matching on their OCR'd text until you re-enable OCR and re-scan.
+Removing the OCR treatment from a data source also removes the data it produced: the recognized text it contributed for that source's items is deleted along with the treatment. Those scans stop matching on their OCR'd text until you re-enable OCR and re-scan. If the source has [Embeddings](semantic-search.md#it-depends-on-content-or-ocr), the affected documents are processed again with the text from Content; without Content, Embeddings is removed too.
 
 ## Relationship to other treatments
 
 OCR contributes to the same searchable text that [Content](treatment-content.md) builds, so the two are complementary rather than competing. It's independent of the vision treatments ([Object Detection](treatment-object-detection.md), [Face Detection](treatment-face-detection.md), [Face Recognition](treatment-face-recognition.md)) — you can run OCR and object/face detection on the same image source to make it findable by both its text and its visual contents.
+
+[Embeddings](semantic-search.md#the-embeddings-treatment) works on the text that OCR and Content extract, and makes it findable by meaning. It waits until OCR is done with a document, and processes the document again when OCR finds new text.
 
 ---
 

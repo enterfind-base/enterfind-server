@@ -16,6 +16,9 @@ public enum UserSettingName {
     // no identity. On the detector's confidence scale, not the embedding model's — see
     // FaceRecognitionTreatmentHandler for why that is the stable half to calibrate against.
     FACE_RECOGNITION_MIN_CONFIDENCE("FaceRecognitionMinConfidence"),
+    CONCURRENT_EMBEDDING_HANDLERS("ConcurrentEmbeddingHandlers"),
+    // Applies to documents processed from then on. Text after the last chunk isn't in semantic search.
+    EMBEDDING_MAX_CHUNKS_PER_DOCUMENT("EmbeddingMaxChunksPerDocument"),
     TREATMENT_MAX_FAILURE_COUNT("TreatmentMaxFailureCount"),
 
     // Authentication settings

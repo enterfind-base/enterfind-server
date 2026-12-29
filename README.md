@@ -54,6 +54,7 @@ Then open `http://localhost:8080`. To index a folder on the host, uncomment the 
 **Finding things**
 
 - [Search](docs/search.md) — search strings, conditions, folders, facets, and saved queries.
+- [Semantic Search](docs/semantic-search.md) — finding documents by meaning, and how to set it up.
 - [Item Attributes](docs/item-attributes.md) — the key/value facts that treatments produce and search filters on.
 - [Saved Queries](docs/saved-queries.md) — naming and recalling searches you run often.
 

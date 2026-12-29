@@ -102,6 +102,8 @@ Two questions catch both, and they work on any instance because they use your ow
 
 **Ask it to show you the query it ran.** This is the single most useful habit. Every assistant connected over MCP or as a GPT Action is issuing a GraphQL query to your instance, and all of them can show it to you. A named document list plus the query that produced it is checkable; a summary with neither is not.
 
+**With semantic search, ask for the evidence.** If your instance has [semantic search](semantic-search.md) set up, an assistant can use it too, by setting `searchMode: SEMANTIC`. It returns the closest documents even when none of them is about your question, so a list of results proves nothing by itself. Ask the assistant to quote the `matchedChunk` of each document it relies on. The two questions above test keyword search; ask for that if the assistant used the other.
+
 If you are running Enterfind from source and want to check a change you have just made, the same
 two questions work against a local build — see
 [Testing MCP Search Locally](testing-mcp-locally.md) for how to stand one up and verify the
@@ -115,6 +117,6 @@ If the answers look wrong, work through it in this order: confirm the assistant 
 
 ---
 
-**See also:** [Remote Access](remote-access.md) · [AI Helper](ai-helper.md) · [Users and Access Control](users-and-access.md) · [The API](api.md)
+**See also:** [Remote Access](remote-access.md) · [Semantic Search](semantic-search.md) · [AI Helper](ai-helper.md) · [Users and Access Control](users-and-access.md) · [The API](api.md)
 
 [← Back to documentation index](../README.md)

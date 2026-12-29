@@ -29,7 +29,7 @@
         .setting-value {
             padding-right: 2rem;
         }
-        .setting-value input {
+        .setting-value input, .setting-value textarea {
             width: 100%;
             padding: 0.4rem 0.6rem;
         }
@@ -260,21 +260,25 @@
             <!-- AI Helper (Multi-Provider) Settings -->
             <div class="card" style="margin-top: 1.5rem;">
                 <div class="card-header">
-                    <h2 class="card-title">AI Helper</h2>
+                    <h2 class="card-title">AI</h2>
                 </div>
                 <div class="card-body">
                     <div id="aiSettingsLoading" class="loading">
                         <div class="spinner"></div>
                     </div>
                     <div id="aiSettingsContainer" style="display:none;">
+                        <p style="color: var(--text-secondary); margin-bottom: 1rem;">
+                            One provider for two separate uses. The <em>chat model</em> runs the AI Helper. The
+                            <em>embedding model</em> runs semantic search; leave it empty to use the built-in one.
+                        </p>
                         <!-- Provider Selection -->
                         <div style="margin-bottom: 1.5rem;">
                             <label for="aiProviderSelect" style="font-weight: 600; margin-bottom: 0.5rem; display: block;">AI Provider</label>
                             <select id="aiProviderSelect" style="padding: 0.5rem; border-radius: 4px; border: 1px solid var(--border-color); font-size: 0.95rem; min-width: 200px; max-width: 100%;">
-                                <option value="NONE">None (AI features disabled)</option>
+                                <option value="NONE">None (AI Helper off, built-in embedding model)</option>
                                 <option value="OLLAMA">Ollama (Self-hosted, privacy-focused)</option>
                                 <option value="OPENAI">OpenAI (GPT-4, GPT-4o models)</option>
-                                <option value="ANTHROPIC">Anthropic (Claude models)</option>
+                                <option value="ANTHROPIC">Anthropic (Claude models, no embedding models)</option>
                             </select>
                             <span id="saveProviderResult" style="margin-left: 0.5rem;"></span>
                         </div>
@@ -313,6 +317,34 @@
                             <button id="testAiBtn" class="btn btn-secondary">Test Connection</button>
                             <span id="testAiResult" style="margin-left: 1rem;"></span>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Semantic search (instance-global) -->
+            <div class="card" style="margin-top: 1.5rem;" id="semanticSearchCard">
+                <div class="card-header">
+                    <h2 class="card-title">Semantic Search</h2>
+                </div>
+                <div class="card-body">
+                    <p style="color: var(--text-secondary); margin-bottom: 1rem;">
+                        Finds documents by what they mean rather than by the words they contain. Optional; set it
+                        up here once for the whole instance, then add the <em>Embeddings</em> treatment to each
+                        data source you want to search this way. Keyword search works the same either way.
+                    </p>
+                    <div id="semanticLoading" class="loading"><div class="spinner"></div></div>
+                    <div id="semanticContainer" style="display:none;">
+                        <p style="margin-bottom: 0.5rem;">
+                            <strong>Status:</strong> <span id="semanticStatus"></span>
+                        </p>
+                        <p id="semanticModelRow" style="margin-bottom: 0.5rem; overflow-wrap: anywhere;">
+                            <strong>Embedding model:</strong> <span id="semanticModel"></span>
+                        </p>
+                        <p id="semanticDetail" style="margin-bottom: 0.5rem;"></p>
+                        <p id="semanticNext" style="margin-bottom: 1rem; color: var(--text-secondary);"></p>
+                        <button id="semanticEnableBtn" class="btn btn-primary" style="display:none;">Enable</button>
+                        <button id="semanticCheckBtn" class="btn btn-secondary" style="display:none;">Check again</button>
+                        <span id="semanticResult" style="margin-left: 0.75rem;"></span>
                     </div>
                 </div>
             </div>

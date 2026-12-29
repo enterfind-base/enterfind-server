@@ -19,11 +19,14 @@ public class ModelMemoryManager {
 
     private final FaceDetectionTreatmentHandler faceDetectionHandler;
     private final ObjectDetectionTreatmentHandler objectDetectionHandler;
+    private final BuiltInTextEmbeddingModel textEmbeddingModel;
 
     public ModelMemoryManager(FaceDetectionTreatmentHandler faceDetectionHandler,
-                              ObjectDetectionTreatmentHandler objectDetectionHandler) {
+                              ObjectDetectionTreatmentHandler objectDetectionHandler,
+                              BuiltInTextEmbeddingModel textEmbeddingModel) {
         this.faceDetectionHandler = faceDetectionHandler;
         this.objectDetectionHandler = objectDetectionHandler;
+        this.textEmbeddingModel = textEmbeddingModel;
     }
 
     /**
@@ -40,6 +43,7 @@ public class ModelMemoryManager {
         try {
             faceDetectionHandler.closeIdleModels();
             objectDetectionHandler.closeIdleModel();
+            textEmbeddingModel.closeIfIdle();
         } catch (Exception e) {
             logger.error("Error while checking idle models", e);
         }

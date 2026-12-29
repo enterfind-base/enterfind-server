@@ -17,7 +17,7 @@ On sources of images where the subject matter matters for finding things: a phot
 Object Detection writes these [attribute keys](item-attributes.md), one pair per object found in the image:
 
 - `objectdetected` — the kind of object recognized (for example `car`, `dog`, `person`). This is a [standard field](item-attributes.md#standard-fields). An image with several objects carries several `objectdetected` values, which is what makes it break down cleanly in a [facet](search.md).
-- `objectdetectionconfidence` — the model's confidence in that detection, paired with it.
+- `objectdetectionconfidence` — the model's confidence in that detection, paired with it. Objects below 0.5 aren't recorded.
 
 Like every treatment, it also writes `treatmenttype` identifying itself.
 
@@ -35,7 +35,7 @@ Object Detection is a vision treatment and runs a model over image data, so it's
 
 ## Configuration
 
-Enable it on the data source and scan. Any model or threshold options a deployment exposes are set in the treatment's configuration on the source.
+Enable it on the data source and scan. The model and its confidence threshold (0.5) are fixed.
 
 ## Removing it
 

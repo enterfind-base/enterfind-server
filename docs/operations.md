@@ -89,7 +89,7 @@ With a name from that list, the log is where the reason is — the counts and st
 
 ## Checking on scans
 
-A data source is in one of three statuses: `IDLE`, `SCANNING`, or `PROCESSING`. That plus the last-scan timestamp is usually enough to tell what is happening:
+A data source is in one of three statuses: `SCANNING` while a scan runs, `PROCESSING` when no scan runs but items are being processed or can be next, otherwise `IDLE`. `PROCESSING` is updated every 10 seconds. Items that can't be processed as things are don't count: those that failed too often, and those whose model or service is missing. The status plus the last-scan timestamp is usually enough to tell what is happening:
 
 ```sql
 SELECT id, name, status, date_last_scanned
@@ -118,6 +118,8 @@ The practical consequence: **a data source that shows `SCANNING` forever, with n
 The treatments reset to `FAILED` are not lost work — `FAILED` is a pending status, so they are picked up and retried as above. Treatment handlers are idempotent by design, so a re-run is always safe. This is also why a restart can make the failed count jump: it counts genuine failures and interrupted work alike.
 
 ## Inspecting the database
+
+**Settings → About** shows the PostgreSQL version and the extensions Enterfind uses: `pg_trgm`, which it needs, and `vector` (pgvector, for [semantic search](semantic-search.md)) and `pg_stat_statements` (query statistics), which are optional. "Available, not enabled" means that the PostgreSQL server has the extension but it isn't switched on in Enterfind's database; "Not installed" means that it has to be added to the PostgreSQL server first. For `pg_stat_statements`, "Enabled" doesn't mean that it records anything: see *Slow queries* below.
 
 The database name, user and password are the ones you set in your environment, not fixed values — check your `.env` rather than assuming:
 
@@ -176,9 +178,17 @@ Treatment concurrency is configurable from the UI's settings, stored in the data
 | `ConcurrentObjectDetectionHandlers` | 2 | Simultaneous object detection runs |
 | `ConcurrentFaceDetectionHandlers` | 2 | Simultaneous face detection runs |
 | `ConcurrentFaceRecognitionHandlers` | 2 | Simultaneous face recognition runs |
+| `ConcurrentEmbeddingHandlers` | 1 | Documents processed at once for [semantic search](semantic-search.md#cost-and-performance). Doesn't affect searches |
+| `EmbeddingMaxChunksPerDocument` | 200 | How much of a [long document](semantic-search.md#long-documents) semantic search covers |
 | `TreatmentMaxFailureCount` | 4 | Attempts before a failed treatment is abandoned |
 
-The per-type limits exist because OCR and the ONNX-based treatments are far heavier than text extraction; raising the global processor count without capping those can saturate a small box. Scanning itself runs on a pool sized at CPU count − 2 and is not configurable.
+The per-type limits exist because OCR and the ONNX-based treatments are far heavier than text extraction; raising the global processor count without capping those can saturate a small box. Once a type is at its limit, the remaining processors work on other types. Changes to these settings take effect without a restart, after the items being processed. A treatment that spends more than 10 minutes on a single item is stopped, and that item counts as failed. Scanning itself runs on a pool sized at CPU count − 2 and is not configurable.
+
+### Searches that become slow after a scan
+
+If keyword searches suddenly take seconds after a scan, use **Settings → About → Optimize database**. It runs PostgreSQL's `VACUUM ANALYZE` on the whole database, in the background; search, scans and processing go on meanwhile. The cause is that PostgreSQL first collects new entries of the text index in a list, and when that is nearly full it may read every text instead of using the index. On a server with 12,700 files, searches took 6 to 8 seconds until the vacuum, which took 10 seconds itself, and 0.1 to 0.2 seconds afterwards.
+
+The server does the same by itself every 6 hours, except in appliance mode, so the slowness also ends without you. The page shows the latest run since the server started, whichever way it was started.
 
 ## Disk growth
 
@@ -198,6 +208,7 @@ LIMIT 15;
 The usual order of size, largest first:
 
 - **`item_treatment_results_content`** — extracted document text, from the Content and OCR treatments, plus a GIN full-text index over it.
+- **`chunk_embeddings`** — the vectors for [semantic search](semantic-search.md#cost-and-performance), 1 to 9 KB for each chunk of text depending on the model. Only there if you use it; with a model of large vectors it can be the largest table.
 - **`item_treatment_results`** — metadata key/value facts, plus a trigram GIN index on values for substring search. Large corpora reach millions of rows here.
 - **`item_previews`** — generated preview images, stored as binary.
 - **`items`** — one row per file, with trigram indexes on name and path.
@@ -214,7 +225,7 @@ A logical dump of the database captures everything Enterfind knows:
 docker exec <postgres-container> pg_dump -U "$DB_USERNAME" "$DB_NAME" | gzip > enterfind-$(date +%F).sql.gz
 ```
 
-Restore into an empty database of the same name, then start the server; it will reconcile its schema on boot.
+Restore into an empty database of the same name, then start the server; it will reconcile its schema on boot. If you use [semantic search](semantic-search.md#backups), the PostgreSQL server you restore into needs pgvector as well.
 
 **Installer:** it bundles no `pg_dump`. Either dump with a PostgreSQL client of the same or a newer major version than the installer's PostgreSQL (`enterfind status` shows it), using the connection details from *Inspecting the database* above:
 
@@ -229,9 +240,11 @@ or stop Enterfind with `enterfind stop`, copy `~/.enterfind/data/` and `~/.enter
 Two related notes:
 
 - If you set the encryption key for the first time on an instance that already has data sources, their stored configurations are migrated from plaintext to encrypted on the next boot. Setting it later is supported; leaving it unset means those credentials sit in the database as plaintext.
-- What is *not* in the dump, and does not need to be: the indexed files themselves, and the ONNX models for object and face detection, which are cached on disk and re-fetched on demand.
+- What is *not* in the dump, and does not need to be: the indexed files themselves, and the downloaded models for the vision treatments and semantic search, which are cached on disk and fetched again.
 
 ## Upgrading and rolling back
+
+**Don't replace your Compose file with a newer copy without checking its PostgreSQL version.** The current files run PostgreSQL 18, which can't open data written by PostgreSQL 16; see [Moving a Compose installation to PostgreSQL 18](#moving-a-compose-installation-to-postgresql-18). Pulling a newer Enterfind image doesn't change PostgreSQL.
 
 Pull a newer image and restart. If you run `latest`, [Watchtower](installation.md#automatic-updates-watchtower) does this for you; if you pin version tags, bump the tag deliberately.
 
@@ -243,7 +256,64 @@ In practice:
 
 - **Take a dump before upgrading.** It is the only rollback that covers the database, and it costs a minute.
 - **Test upgrades on a copy** if the instance matters and the corpus is large enough that re-indexing would be painful.
+- **Keep the home folder on a volume.** The current Compose files mount `enterfind_home` at `/home/enterfind`, where downloaded models are kept. If your copy doesn't, add it to the Enterfind service and to the list of volumes at the end of the file. Without it, every new container downloads its models again, and semantic search with the built-in model is unavailable until that is done.
 - Expect the first boot on a new version to take longer than usual, and watch the log rather than the clock — schema work is logged as it happens.
+
+### Moving a Compose installation to PostgreSQL 18
+
+The Compose files in this repository run PostgreSQL 18 with pgvector, which [semantic search](semantic-search.md) needs. Earlier copies ran PostgreSQL 16. If yours does, you don't have to move: keep `postgres:16-alpine` and its volume path, and everything but semantic search works.
+
+PostgreSQL can't open data written by another major version, so the database is copied into a new volume with a dump and restore. Enterfind is unavailable while this runs, and you need free disk space for the dump and a second copy of the database. The old volume isn't touched, so you can go back to it.
+
+On TrueNAS SCALE, follow [Moving the database to PostgreSQL 18](truenas.md#moving-the-database-to-postgresql-18) instead, because TrueNAS manages the Compose file itself.
+
+The commands below use the names from `docker-compose.minimal.yml`; replace the user and database name (`enterfind`) if yours differ. For `docker-compose.traefik-aws.yml`:
+
+- The Enterfind service is called `enterfind-server`, and the user and database name are `DB_USER` and `DB_NAME` in your `.env`.
+- Keep your `.env` as it is. Settings in the database are encrypted with its `ENTERFIND_ENCRYPTION_KEY`.
+- `docker compose down` in step 1 also stops Watchtower, so it can't start an update halfway through.
+
+If your server only has the older `docker-compose` command, use it in place of `docker compose`. It has no `--wait`: leave that out in step 3, and continue when `docker-compose ps` shows PostgreSQL as healthy.
+
+1. Stop Enterfind, dump the database, and check that the dump isn't empty:
+
+   ```bash
+   docker compose stop enterfind
+   docker compose exec -T postgres pg_dump -U enterfind enterfind > enterfind.sql
+   ls -lh enterfind.sql
+   docker compose down
+   ```
+
+   Don't add `-v` to `docker compose down`: it deletes the old volume.
+
+2. In your Compose file, change the image of the `postgres` service and give it a **new** volume. The path inside the container is different from the one for PostgreSQL 16:
+
+   ```yaml
+   services:
+     postgres:
+       image: pgvector/pgvector:pg18
+       volumes:
+         - postgres18_data:/var/lib/postgresql
+
+   volumes:
+     postgres_data:      # the old data; remove it when you no longer need it
+     postgres18_data:
+   ```
+
+3. Start PostgreSQL alone, restore the dump, then start everything:
+
+   ```bash
+   docker compose up -d --wait postgres
+   docker compose exec -T postgres psql -U enterfind -d enterfind -v ON_ERROR_STOP=1 < enterfind.sql
+   docker compose up -d
+   ```
+
+If something goes wrong:
+
+| Problem | Cause and fix |
+|---|---|
+| **After switching to the current Compose file, PostgreSQL doesn't start** | It is PostgreSQL 18 and your data was written by PostgreSQL 16. Your data is intact. Go back to your previous Compose file, then follow the steps above or stay on 16 |
+| **After the move, Enterfind starts empty and asks for no login** | The dump wasn't restored into the new volume. Stop Enterfind, delete the new volume (not the old one), and repeat the move from step 3 |
 
 ---
 

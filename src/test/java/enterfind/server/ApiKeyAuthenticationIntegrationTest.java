@@ -1014,7 +1014,7 @@ public class ApiKeyAuthenticationIntegrationTest extends BaseDatabaseTest {
             mutation {
                 createLocalFileSystemDataSource(token: "%s", input: {
                     name: "test-ds"
-                    path: "/tmp/test"
+                    localPath: "/tmp/test"
                 }) {
                     name
                 }
@@ -1022,7 +1022,11 @@ public class ApiKeyAuthenticationIntegrationTest extends BaseDatabaseTest {
             """, apiToken);
 
         JsonNode createDsResponse = graphQLClient.executeAndParse(createDsMutation);
-        assertTrue(createDsResponse.has("errors"), "Reader API user should not be able to create data sources");
+        assertEquals("INSUFFICIENT_PERMISSIONS",
+            createDsResponse.path("errors").path(0).path("extensions").path("errorCode").asString(),
+            "Reader API user should not be able to create data sources: " + createDsResponse);
+        assertEquals(0, dbAccess.queryForObject("SELECT COUNT(*) FROM DATA_SOURCES", Integer.class),
+            "No data source should have been created");
     }
 
     @Test

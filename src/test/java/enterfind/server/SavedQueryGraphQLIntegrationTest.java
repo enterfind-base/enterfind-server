@@ -324,4 +324,33 @@ public class SavedQueryGraphQLIntegrationTest extends BaseDatabaseTest {
         JsonNode response = graphQLClient.executeAndParse(mutation);
         return response.path("data").path("createSavedQuery").path("id").asString();
     }
+
+    @Test
+    public void testCreateSavedQuery_semantic() throws Exception {
+        JsonNode created = graphQLClient.executeAndParse("""
+            mutation { createSavedQuery(token: "%s", input: { searchString: "hotel stays", searchMode: SEMANTIC }) {
+                searchMode sortBy sortDirection
+            } }
+            """.formatted(adminToken)).path("data").path("createSavedQuery");
+        assertEquals("SEMANTIC", created.path("searchMode").asString());
+        assertEquals("RELEVANCE", created.path("sortBy").asString());
+
+        JsonNode listed = graphQLClient.executeAndParse("""
+            { savedQueries(token: "%s") { searchMode sortBy } }
+            """.formatted(adminToken)).path("data").path("savedQueries").get(0);
+        assertEquals("SEMANTIC", listed.path("searchMode").asString());
+        assertEquals("RELEVANCE", listed.path("sortBy").asString());
+    }
+
+    @Test
+    public void testCreateSavedQuery_refusesWhatCouldNeverRun() throws Exception {
+        for (String input : new String[] {
+                "searchMode: SEMANTIC, queryConditions: [{ name: \"path\", operation: LIKE, value: \"docs\" }]",
+                "searchString: \"hotel\", sortBy: RELEVANCE" }) {
+            JsonNode response = graphQLClient.executeAndParse("""
+                mutation { createSavedQuery(token: "%s", input: { %s }) { id } }
+                """.formatted(adminToken, input));
+            assertTrue(response.path("errors").toString().contains("BAD_REQUEST"), response.toString());
+        }
+    }
 }

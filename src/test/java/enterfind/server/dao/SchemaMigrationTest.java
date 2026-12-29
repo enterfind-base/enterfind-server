@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import enterfind.server.BaseDatabaseTest;
+import enterfind.server.model.SavedQuery;
 import enterfind.server.model.UserLevel;
 
 /**
@@ -35,6 +36,9 @@ class SchemaMigrationTest extends BaseDatabaseTest {
 
     @Autowired
     private ApiSessionDao apiSessionDao;
+
+    @Autowired
+    private SavedQueryDao savedQueryDao;
 
     private DaoTestFixtures fixtures;
 
@@ -306,5 +310,26 @@ class SchemaMigrationTest extends BaseDatabaseTest {
 
     private boolean isValid(String token) {
         return dbAccess.queryForObject("SELECT is_valid FROM API_SESSIONS WHERE token = ?", Boolean.class, token);
+    }
+
+    /** Queries saved before there were search modes were keyword searches, sorted by date. */
+    @Test
+    void createSchema_givesOldSavedQueriesTheirSearchMode() {
+        String userId = humanUserDao.create("saver", "secret", "codes", UserLevel.READER).id();
+        dbAccess.executeAdmin("ALTER TABLE SAVED_QUERIES DROP COLUMN search_mode, DROP COLUMN sort_by");
+        try {
+            dbAccess.update("""
+                    INSERT INTO SAVED_QUERIES (id, user_id, name, search_string, query_conditions, sort_direction)
+                    VALUES ('old', ?, 'old query', 'invoice', '[]'::jsonb, 'ASC')
+                    """, userId);
+        } finally {
+            schema.createSchema();
+            schema.createSchema();
+        }
+
+        SavedQuery old = savedQueryDao.findById("old").orElseThrow();
+        assertEquals(SearchMode.KEYWORD, old.searchMode());
+        assertEquals(SearchSortField.MODIFIED, old.sortBy());
+        assertEquals(SortDirection.ASC, old.sortDirection());
     }
 }

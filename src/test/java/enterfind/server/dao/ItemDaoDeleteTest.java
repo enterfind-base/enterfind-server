@@ -125,7 +125,7 @@ class ItemDaoDeleteTest extends BaseDatabaseTest {
 
     @Test
     void deleteItems_acrossChunkBoundary_deletesEveryRow() {
-        int count = ItemDao.DELETE_CHUNK_SIZE + 50;
+        int count = DBAccess.BATCH_SIZE + 50;
         for (int i = 0; i < count; i++) {
             insertItem("chunk" + i, "f" + i + ".txt", "big");
         }
@@ -146,7 +146,7 @@ class ItemDaoDeleteTest extends BaseDatabaseTest {
             VALUES (?, ?, ?)
             """, "dst1", dsId, "CONTENT");
 
-        int count = ItemDao.DELETE_CHUNK_SIZE + 50;
+        int count = DBAccess.BATCH_SIZE + 50;
         for (int i = 0; i < count; i++) {
             insertItem("chunk" + i, "f" + i + ".txt", "big");
             dbAccess.update("""

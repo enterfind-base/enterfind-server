@@ -30,6 +30,7 @@ That's a working instance. From here you can add more sources, layer on more tre
 
 ## Where to go next
 
+- Want to find documents by describing them, whichever words they use? Set up [Semantic Search](semantic-search.md).
 - Not sure what a term means? [Concepts](concepts.md) defines the vocabulary in one place.
 - Want the files kept current automatically? Data sources take a cron schedule — see [Data Sources](datasources.md).
 - Multiple people using one instance? See [Users and Access Control](users-and-access.md).

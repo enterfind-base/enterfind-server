@@ -113,6 +113,11 @@ public class OcrTreatmentHandler implements TreatmentHandler {
 
 
     @Override
+    public int maxAtOnce() {
+        return semaphore.getPermits();
+    }
+
+    @Override
     public boolean canProcess(Item item) {
         String ext = TreatmentUtils.getFileExtension(item.getName());
         if (TreatmentUtils.isSupportedImageExtension(ext)) {

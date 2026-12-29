@@ -36,6 +36,9 @@ A copy of the license is available at:
       https://spring.io/projects/spring-ai
   Google Guava (com.google.guava:guava) — Copyright (c) The Guava Authors.
       https://github.com/google/guava
+  Caffeine (com.github.ben-manes.caffeine:caffeine) —
+      Copyright (c) Ben Manes.
+      https://github.com/ben-manes/caffeine
   Apache Commons Lang (org.apache.commons:commons-lang3) —
       Copyright (c) The Apache Software Foundation.
       https://commons.apache.org/proper/commons-lang/
@@ -55,9 +58,13 @@ A copy of the license is available at:
       Copyright (c) cron-utils contributors.
       https://github.com/jmrozanec/cron-utils
   Deep Java Library — API (ai.djl:api) and ONNX Runtime engine
-      (ai.djl.onnxruntime:onnxruntime-engine) —
+      (ai.djl.onnxruntime:onnxruntime-engine) and Hugging Face tokenizers
+      binding (ai.djl.huggingface:tokenizers) —
       Copyright (c) Amazon.com, Inc. or its affiliates.
       https://github.com/deepjavalibrary/djl
+  Hugging Face Tokenizers, the native library inside the binding above —
+      Copyright (c) Hugging Face Inc.
+      https://github.com/huggingface/tokenizers
   OpenAI Java SDK — OkHttp client
       (com.openai:openai-java-client-okhttp) —
       Copyright (c) OpenAI.
@@ -130,6 +137,16 @@ YuNet, by Shiqi Yu. Licensed under the MIT License.
 The face_detection_yunet_2023mar.onnx weights are downloaded at runtime from
 the OpenCV model zoo:
 https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+
+===============================================================================
+Text-embedding model: Granite Embedding 107M Multilingual
+===============================================================================
+granite-embedding-107m-multilingual, by IBM.
+Licensed under the Apache License, Version 2.0.
+
+The model.onnx weights and tokenizer.json are downloaded at runtime from
+Hugging Face, only after an administrator enables semantic search:
+https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual
 
 ===============================================================================
 Training data: COCO

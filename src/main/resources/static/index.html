@@ -35,6 +35,15 @@
                 <button id="savedBtn" class="btn btn-secondary" title="Saved queries">Saved</button>
                 <button id="aiAssistBtn" class="btn btn-secondary" title="AI-assisted search" style="display: none;">AI: Assist</button>
             </div>
+
+            <!-- Shown once semantic search is ready -->
+            <div id="semanticSearchOption" class="semantic-option" style="display: none;">
+                <label class="checkbox-label" title="Finds documents by what they mean, not by the words you type">
+                    <input type="checkbox" id="semanticSearch" autocomplete="off">
+                    <span>Semantic</span>
+                </label>
+                <span id="quotesHint" class="semantic-hint" role="status"></span>
+            </div>
             
             <!-- Active Conditions -->
             <div class="conditions-container">
@@ -85,6 +94,7 @@
                     <label class="form-label">Filter by</label>
                     <input id="facetSelect" type="text" placeholder="Select a facet..." />
                 </div>
+                <div id="facetScope" class="facet-scope" style="display: none;"></div>
                 <div id="facetKeysError" style="display:none;" class="alert alert-error"></div>
                 <div id="facetValues" class="facet-values">
                     <!-- Facet values will be dynamically populated -->
@@ -101,7 +111,7 @@
                             Previews
                         </label>
                         <div class="sort-control">
-                            <label for="sortDirection">Sort by modified:</label>
+                            <label for="sortDirection" id="sortLabel">Sort by modified:</label>
                             <select id="sortDirection" class="form-select form-select-sm">
                                 <option value="DESC">Newest First</option>
                                 <option value="ASC">Oldest First</option>
@@ -110,6 +120,8 @@
                     </div>
                 </div>
                 
+                <div id="pendingNote" class="progress-note" style="display: none;"></div>
+
                 <div id="resultsLoading" class="loading" style="display: none;">
                     <div class="spinner"></div>
                 </div>

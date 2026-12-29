@@ -43,6 +43,7 @@ Every treatment writes `treatmenttype` (identifying itself) plus its own keys. T
 - **[Object Detection](treatment-object-detection.md)** — `objectdetected` (one per detected object) and a paired `objectdetectionconfidence`.
 - **[Face Detection](treatment-face-detection.md)** — `objectdetected` = `face` (folding faces into the same "what's in this image" facet), `objectdetectionconfidence`, `detectedfaceconfidence` (a face-only confidence axis), and `facecount`.
 - **[Face Recognition](treatment-face-recognition.md)** — `detectedface`, the group label (e.g. a person's name) for each identified face.
+- **[Embeddings](semantic-search.md#fields-written)** — `embeddings_truncated` when a document was too long for semantic search to cover completely.
 
 Each treatment page documents its keys in detail.
 

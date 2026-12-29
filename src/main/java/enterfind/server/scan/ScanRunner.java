@@ -80,8 +80,12 @@ public class ScanRunner {
                         continue;
                     }
 
+                    // Never scanned, or cleared since: due at the first scheduled time after its creation
+                    LocalDateTime scheduledFrom = dataSource.getDateLastScanned() != null
+                        ? dataSource.getDateLastScanned() : dataSource.getDateCreated();
+
                     // Check if this datasource should be scanned now
-                    if (cronCalculator.shouldRunNow(cronPattern, dataSource.getDateLastScanned(), currentTime)) {
+                    if (cronCalculator.shouldRunNow(cronPattern, scheduledFrom, currentTime)) {
                         logger.info("Triggering scheduled scan for datasource: {} (cron: {})",
                             dataSource.getName(), cronPattern);
                         scanner.scanAsync(dataSource);

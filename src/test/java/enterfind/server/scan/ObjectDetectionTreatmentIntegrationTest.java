@@ -3,6 +3,7 @@ package enterfind.server.scan;
 import static enterfind.server.model.FieldNameConstants.FIELD_OBJECT_DETECTED;
 import static enterfind.server.model.FieldNameConstants.FIELD_OBJECT_DETECTION_CONFIDENCE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -171,6 +172,24 @@ class ObjectDetectionTreatmentIntegrationTest extends BaseDatabaseTest {
                 // Should be parseable as double
                 Double.parseDouble(confidenceValue);
             });
+    }
+
+    /** In these photos the model also finds objects that it is less than half sure of. */
+    @Test
+    void doubtfulObjectsAreLeftOut() throws Exception {
+        for (String name : List.of("IMG_20251019_185903.jpg", "IMG_20251023_194554.jpg")) {
+            Files.copy(Path.of("src/test/resources/face-test-images", name), tempTestDir.resolve(name));
+        }
+        scanner.scan(testDataSource);
+        while (treatmentProcessor.processTreatments() > 0) {
+            // until nothing is left
+        }
+
+        List<Double> confidences = dbAccess.queryForList(
+                "SELECT value FROM ITEM_TREATMENT_RESULTS WHERE key = '" + FIELD_OBJECT_DETECTION_CONFIDENCE + "'",
+                String.class).stream().map(Double::valueOf).toList();
+        assertFalse(confidences.isEmpty());
+        assertTrue(confidences.stream().allMatch(confidence -> confidence >= 0.5), confidences.toString());
     }
 
     @Test

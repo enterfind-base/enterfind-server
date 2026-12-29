@@ -14,7 +14,6 @@ import org.springframework.jdbc.core.RowMapper;
 import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
 
-import enterfind.server.exception.SystemIssueException;
 import enterfind.server.scan.Folder;
 import enterfind.server.scan.Item;
 import enterfind.server.util.Utilities;
@@ -51,15 +50,6 @@ public class ItemDao {
     private static final String PATH_AND_NAME_PREDICATE =
         "datasource_id = ? AND (path = ? OR (path IS NULL AND CAST(? AS TEXT) IS NULL)) AND name = ?";
 
-    /**
-     * Rows deleted per statement when removing a subtree. Deleting a whole subtree in one
-     * statement can exceed the DBAccess query timeout on large folders: a single item can
-     * cascade to ~20 rows across item_treatments, item_treatment_results and item_previews,
-     * so a 70k-item subtree is ~1.6M row deletions plus trigram index maintenance.
-     * Package-private so tests can exercise the chunk boundary.
-     */
-    static final int DELETE_CHUNK_SIZE = 500;
-
     private final DBAccess dbAccess;
 
     public ItemDao(DBAccess dbAccess) {
@@ -71,7 +61,7 @@ public class ItemDao {
      *
      * Deliberately unlimited: adding a LIMIT makes the planner assume it can stop early and
      * abandon the (datasource_id, path) index for a sequential scan, which would make the
-     * chunked delete quadratic. Unlimited, this is an index-only scan.
+     * batched delete quadratic. Unlimited, this is an index-only scan.
      *
      * @param table    ITEMS or FOLDERS - an internal literal, never caller-supplied
      * @param ordering trailing ORDER BY clause, or "" for none - also an internal literal
@@ -82,39 +72,15 @@ public class ItemDao {
     }
 
     /**
-     * Delete the given rows by primary key, in chunks small enough to stay inside the
-     * query timeout.
-     *
-     * Chunks are committed individually, so this is not atomic. Callers rely on the whole
-     * delete either finishing or throwing - a partially completed delete must never return
-     * normally, or the caller will move on to the next step while rows it depends on still
-     * exist. See Scanner.deletedFolder, which deletes items, then subfolders, then the
-     * folder itself, and depends on each step being all-or-nothing to avoid orphaning rows.
+     * Delete the given rows by primary key, in batches that are committed individually, so this is not
+     * atomic. It either finishes or throws, which callers rely on. See Scanner.deletedFolder, which deletes
+     * items, then subfolders, then the folder itself, and would orphan rows if a step ended early.
      *
      * @param table an internal literal (ITEMS or FOLDERS), never caller-supplied
-     * @return the total number of rows deleted across all chunks
+     * @return the total number of rows deleted
      */
-    private int deleteByIdsInChunks(String table, List<String> ids) {
-        String sql = "DELETE FROM " + table + " WHERE id = ANY(?)";
-        int deleted = 0;
-
-        for (int i = 0; i < ids.size(); i += DELETE_CHUNK_SIZE) {
-            if (Thread.currentThread().isInterrupted()) {
-                // Abort rather than return a partial count: returning would let the caller
-                // proceed to its next delete step and orphan whatever is left here.
-                throw new SystemIssueException("Interrupted after deleting " + deleted
-                    + " of " + ids.size() + " rows from " + table);
-            }
-
-            List<String> batch = ids.subList(i, Math.min(i + DELETE_CHUNK_SIZE, ids.size()));
-            deleted += dbAccess.updateWithPreparedStatement(connection -> {
-                var ps = connection.prepareStatement(sql);
-                ps.setArray(1, connection.createArrayOf("varchar", batch.toArray(new String[0])));
-                return ps;
-            });
-        }
-
-        return deleted;
+    private int deleteByIds(String table, List<String> ids) {
+        return dbAccess.updateInBatches(ids, "DELETE FROM " + table + " WHERE id = ANY(?)");
     }
 
     // ============= ITEM OPERATIONS =============
@@ -282,11 +248,12 @@ public class ItemDao {
     }
 
     /**
-     * Delete all items for a datasource
+     * Delete all items for a datasource, with everything made from them. Not atomic: see
+     * {@link #deleteByIds}.
      */
     public int deleteItemsByDatasource(String datasourceId) {
-        String sql = "DELETE FROM ITEMS WHERE datasource_id = ?";
-        return dbAccess.update(sql, datasourceId);
+        return deleteByIds("ITEMS", dbAccess.queryForList(
+                "SELECT id FROM ITEMS WHERE datasource_id = ?", String.class, datasourceId));
     }
 
     /**
@@ -297,7 +264,7 @@ public class ItemDao {
         // No ordering: items are leaves, so no item's deletion affects any other's, and
         // sorting the whole subtree would be pure cost.
         List<String> ids = findSubtreeIds("ITEMS", datasourceId, path, "");
-        int deleted = deleteByIdsInChunks("ITEMS", ids);
+        int deleted = deleteByIds("ITEMS", ids);
         if (deleted > 0) {
             logger.info("Deleted {} items under path '{}' for datasource {}", deleted, path, datasourceId);
         }
@@ -417,7 +384,7 @@ public class ItemDao {
         // a valid topological order for the ancestor relation. (It is not a depth ordering -
         // unrelated branches may interleave - but unrelated folders need no ordering.)
         List<String> ids = findSubtreeIds("FOLDERS", datasourceId, path, " ORDER BY length(path) DESC");
-        int deleted = deleteByIdsInChunks("FOLDERS", ids);
+        int deleted = deleteByIds("FOLDERS", ids);
         if (deleted > 0) {
             logger.info("Deleted {} folders under path '{}' for datasource {}", deleted, path, datasourceId);
         }
@@ -425,11 +392,13 @@ public class ItemDao {
     }
 
     /**
-     * Delete all folders for a datasource
+     * Delete all folders for a datasource, deepest first for the reason given in
+     * {@link #deleteFoldersByDatasourceAndPath}.
      */
     public int deleteFoldersByDatasource(String datasourceId) {
-        String sql = "DELETE FROM FOLDERS WHERE datasource_id = ?";
-        return dbAccess.update(sql, datasourceId);
+        return deleteByIds("FOLDERS", dbAccess.queryForList(
+                "SELECT id FROM FOLDERS WHERE datasource_id = ? ORDER BY length(path) DESC NULLS LAST",
+                String.class, datasourceId));
     }
 
     /**

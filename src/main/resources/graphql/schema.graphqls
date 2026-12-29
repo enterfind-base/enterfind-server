@@ -14,6 +14,8 @@ type Query {
     `name` and `folder` match the item's own name and path directly, as substrings.
     `searchConditions` filter on treatment-produced attributes. `searchString` searches
     every attribute at once — see its own description for how the two differ.
+
+    With `searchMode: SEMANTIC`, documents are found by meaning instead of by words. See `SearchMode`.
     """
     search(
         token: String,
@@ -51,8 +53,13 @@ type Query {
         Operators are not supported: `( ) & | ! : * < > ' \\` are rejected.
         """
         searchString: String,
+        "How `searchString` is understood. Defaults to KEYWORD."
+        searchMode: SearchMode,
+        "Defaults to MODIFIED for a keyword search and RELEVANCE for a semantic one."
+        sortBy: SearchSortField,
         skip: Int,
         howmany: Int,
+        "Applies to `sortBy: MODIFIED` only. Defaults to DESC, newest first."
         sortDirection: SortDirection): SearchResult!
     itemAttributes(token: String, dataSourceName: String!, dataSourceType: DataSourceType!, name: String!, folder: String, keyNames: [String!]): [ItemAttribute!]!
     itemAttributeKeys(token: String): [String!]!
@@ -93,7 +100,9 @@ type Query {
 
         Operators are not supported: `( ) & | ! : * < > ' \\` are rejected.
         """
-        searchString: String): [String!]!
+        searchString: String,
+        "Pass the same mode as to `search`. With SEMANTIC, the keys are those of the closest documents."
+        searchMode: SearchMode): [String!]!
     standardFields: [String!]!
     """
     Value counts for one attribute key across the items matching these filters. Filters
@@ -134,16 +143,30 @@ type Query {
 
         Operators are not supported: `( ) & | ! : * < > ' \\` are rejected.
         """
-        searchString: String): [FacetValue!]!
+        searchString: String,
+        "Pass the same mode as to `search`. With SEMANTIC, the counts are among the closest documents."
+        searchMode: SearchMode): [FacetValue!]!
+
+    """
+    How many documents this kind of search may miss because their text is still being processed: by CONTENT or
+    OCR for KEYWORD, the default, and by EMBEDDINGS for SEMANTIC. Covers all data sources, whatever is searched
+    for. Documents whose processing failed for good aren't counted.
+    """
+    pendingDocuments(token: String, searchMode: SearchMode): Int!
 
     # User settings
     userSetting(token: String, settingName: String!): UserSetting
     userSettings(token: String): [UserSetting!]!
     aiSettings(token: String): [UserSetting!]!
     aiProvider(token: String): AiProvider!
+    "What the AI settings allow, chat and embeddings separately. Doesn't contact the provider; testAiProvider does."
+    aiCapabilities(token: String): AiCapabilities!
 
     # Face embedding model (instance-global; lives in SYSTEM_SETTINGS, not exposed via userSettings)
     faceEmbeddingModel(token: String): FaceEmbeddingModelStatus!
+
+    "Whether semantic search can be used on this instance and, if not, why. The last known state; it isn't checked again for this query."
+    semanticSearchStatus(token: String): SemanticSearchStatus!
 
     # Authentication
     isAuthenticationRequired: Boolean!
@@ -173,16 +196,40 @@ type Mutation {
     updateLocalFileSystemDataSource(token: String, name: String!, input: UpdateLocalFileSystemDataSourceInput!): LocalFileSystemDataSource
     updateRemoteFileSystemDataSource(token: String, name: String!, input: UpdateRemoteFileSystemDataSourceInput!): RemoteFileSystemDataSource
     updateS3BucketDataSource(token: String, name: String!, input: UpdateS3BucketDataSourceInput!): S3BucketDataSource
+    "Deletes in batches. If it fails halfway, the source is still there, partly emptied; call it again to finish."
     deleteDataSource(token: String, name: String!, type: DataSourceType!): Boolean!
+    "Deletes the indexed items and folders, in batches, and keeps the source. Call it again if it fails halfway. Refused while the source is being scanned."
     clearDataSourceData(token: String, name: String!, type: DataSourceType!): Int!
     scanDataSource(token: String, name: String!, type: DataSourceType!): DataSource
     addDataSourceTreatment(token: String, input: AddDataSourceTreatmentInput!): DataSourceTreatment!
+    """
+    Removes the treatment and everything it produced. Waiting items go first, so this also stops a treatment that
+    is still working. Deletes in batches; if it fails halfway, the treatment is still listed: call it again to finish.
+    """
     removeDataSourceTreatment(token: String, dataSourceName: String!, dataSourceType: DataSourceType!, treatment: TreatmentType!): Boolean!
     updateDataSourceTreatmentConfig(token: String, input: UpdateDataSourceTreatmentConfigInput!): DataSourceTreatment
 
     # Set or update a user setting
     setUserSetting(token: String, settingName: String!, value: String!): UserSetting!
+    "Not for the embedding model and its query prefix, nor for a provider that would change the embedding model: use changeEmbeddingModel."
     setAiSetting(token: String, settingName: String!, value: String!): UserSetting!
+
+    """
+    Choose the AI provider and its embedding model for semantic search. Another model means that every
+    document is processed again. Such a change is tested first; without confirmed it is then only reported
+    (applied is false), and nothing changes. A change that keeps the model is applied at once. A model that
+    fails the test is an error, and the settings stay as they were.
+    """
+    changeEmbeddingModel(
+        token: String
+        "The AI provider to use from now on, for chat as well."
+        provider: AiProvider!
+        "The provider's embedding model. Empty for the built-in model; left out, what is stored for this provider."
+        modelName: String
+        "Put before every search query, exactly as given. Left out, it stays, or for a new model becomes the one it is known to need."
+        queryPrefix: String
+        confirmed: Boolean
+    ): EmbeddingModelChange!
 
     # Set the instance-global face embedding model. For CUSTOM, url is fetched and probed inline and
     # a model that fails is never stored; for BUILTIN, nonCommercialAck must be true. Throws (leaving
@@ -192,11 +239,35 @@ type Mutation {
     # vectors are unchanged, only how they are clustered.
     setFaceGroupingThreshold(token: String, threshold: Float!): FaceEmbeddingModelStatus!
 
+    """
+    Run the database maintenance (`VACUUM ANALYZE`) now, as the server does by itself every 6 hours. Administrators
+    only. Changes no data, and can make keyword search fast again that became slow after a scan. Returns at once;
+    follow it in `about { database { maintenance } }`. If a run is in progress, returns that one and starts no other.
+    """
+    runDatabaseMaintenance(token: String): DatabaseMaintenance!
+
+    """
+    Turn semantic search on for the instance. Administrators only. Switches the pgvector extension on in
+    the database if it is installed but not switched on yet, and starts downloading the built-in
+    embedding model (about 430 MB) in the background. Not being able to is reported in the returned
+    status, not as an error. Call it again to retry a failed download.
+    """
+    enableSemanticSearch(token: String): SemanticSearchStatus!
+
+    """
+    Look for pgvector again, for example after installing it. Administrators only. Changes no settings.
+    If semantic search is enabled and its model isn't there, this starts the download.
+    """
+    checkSemanticSearch(token: String): SemanticSearchStatus!
+
     # Rename a detected-face group label (updates the group and every detectedface result carrying it)
     renameFaceLabel(token: String, oldLabel: String!, newLabel: String!): Boolean!
 
     # AI Helper operations (multi-provider)
-    testAiConnection(token: String): Boolean!
+    "Tries the chat model only."
+    testAiConnection(token: String): Boolean! @deprecated(reason: "Use testAiProvider")
+    "Try the chat model and the embedding model, each on its own."
+    testAiProvider(token: String): AiProviderTest!
     interpretCronExpression(token: String, naturalLanguageInput: String!): CronInterpretation
     explainCronExpression(token: String, cronExpression: String!): CronExplanation
     interpretSkipPattern(token: String, naturalLanguageInput: String!): SkipPatternInterpretation
@@ -300,6 +371,56 @@ type About {
     environment: String!
     timezone: String!
     banner: String!
+    "The PostgreSQL server Enterfind runs on."
+    database: DatabaseInfo!
+}
+
+type DatabaseInfo {
+    "As PostgreSQL reports it, such as `18.1 (Debian 18.1-1.pgdg13+2)`."
+    version: String!
+    "The PostgreSQL extensions Enterfind uses."
+    extensions: [DatabaseExtension!]!
+    maintenance: DatabaseMaintenance!
+}
+
+"The latest run of the database maintenance (`VACUUM ANALYZE`) since the server started, by schedule or on request."
+type DatabaseMaintenance {
+    status: DatabaseMaintenanceStatus!
+    "In the server's time zone. Null if there was no run."
+    dateStarted: String
+    "Null until the run is over."
+    durationSeconds: Float
+    "Why it failed. Null if it didn't, and for everyone but administrators."
+    error(token: String): String
+}
+
+enum DatabaseMaintenanceStatus {
+    "Not since the server started."
+    NOT_RUN
+    RUNNING
+    FINISHED
+    FAILED
+}
+
+type DatabaseExtension {
+    "PostgreSQL's name for it. pgvector is `vector`."
+    name: String!
+    "What Enterfind uses it for."
+    purpose: String!
+    "Whether Enterfind can't run without it. The others only turn on single features."
+    required: Boolean!
+    status: DatabaseExtensionStatus!
+    "The version switched on in Enterfind's database. Null if it isn't switched on."
+    version: String
+}
+
+enum DatabaseExtensionStatus {
+    "Switched on in Enterfind's database. Whether semantic search works with it is in semanticSearchStatus."
+    ENABLED
+    "The PostgreSQL server has it, but it isn't switched on in Enterfind's database."
+    AVAILABLE
+    "The PostgreSQL server doesn't have it, or lost it after it was switched on."
+    NOT_INSTALLED
 }
 
 interface DataSource {
@@ -367,9 +488,76 @@ enum AiProvider {
     ANTHROPIC
 }
 
+type AiCapabilities {
+    "The AI Helper."
+    chat: AiCapabilityStatus!
+    "Semantic search with the provider's model. In the states NO_PROVIDER, NOT_SUPPORTED and NO_MODEL it uses the built-in model."
+    embeddings: AiCapabilityStatus!
+}
+
+"Whether the AI settings allow one use of the provider. The first that applies."
+enum AiCapabilityStatus {
+    NO_PROVIDER
+    "The provider doesn't offer this: Anthropic has no embedding models."
+    NOT_SUPPORTED
+    "No model name is entered, and there is no default."
+    NO_MODEL
+    "The address (Ollama) or API key (OpenAI, Anthropic) is missing."
+    MISSING_CONNECTION
+    CONFIGURED
+}
+
+type AiProviderTest {
+    chat: AiCapabilityTest!
+    embeddings: AiCapabilityTest!
+}
+
+type AiCapabilityTest {
+    status: AiCapabilityStatus!
+    "Null if it wasn't tried, because status isn't CONFIGURED."
+    working: Boolean
+    "Why it doesn't work; null otherwise."
+    detail: String
+}
+
+type EmbeddingModelChange {
+    "False if the change needs confirming. Nothing has changed then."
+    applied: Boolean!
+    "How many documents are processed again, or would be."
+    documents: Int!
+    "The provider's embedding model after the change; null for the built-in model."
+    modelName: String
+    queryPrefix: String
+    "The host that the text of documents and search queries is sent to; null for the built-in model."
+    textSentTo: String
+    "What the new model's vectors mean for the database. Only for a change that needs confirming; null otherwise."
+    storage: VectorStorage
+}
+
+"""
+What an embedding model's vector size means for the database. For information only: nothing here can be set.
+Sizes are estimates.
+"""
+type VectorStorage {
+    "How many values the model gives for each chunk of text."
+    dimensions: Int!
+    "Database space for a million chunks, in bytes."
+    bytesPerMillionChunks: Float!
+    "Space for as many chunks as are stored now, in bytes; null if there are none. Another model may split documents differently."
+    bytesForStoredChunks: Float
+    "How much data a search over everything reads, compared with a model of 1,024 dimensions."
+    searchCost: Float!
+    "False if the vectors are too large for PostgreSQL to keep in one row. Searches of a large collection are then many times slower."
+    fitsInRow: Boolean!
+}
+
 enum DataSourceStatus {
+    "Neither scanned nor processed. Items can be waiting for something that is missing, such as a model."
     IDLE
+    "Being scanned. Items may be processed meanwhile."
     SCANNING
+    "Not being scanned, but items are being processed, or are waiting and can be. Can be up to 10 seconds behind."
+    PROCESSING
 }
 
 type DataSourceStats {
@@ -379,6 +567,8 @@ type DataSourceStats {
     dateLastScanned: String
     previewsToDo: Int!
     foldersWithProblems: Int!
+    "How many of this source's documents a semantic search covers so far. Null if the source doesn't have the EMBEDDINGS treatment."
+    semanticSearchDocuments: SemanticSearchDocuments
 }
 
 type TreatmentStatusCount {
@@ -488,6 +678,39 @@ type FaceEmbeddingModelStatus {
     derivedThreshold: Float!
 }
 
+type SemanticSearchStatus {
+    status: SemanticSearchSetupStatus!
+    "Why semantic search can't be used, where the status alone doesn't say enough; null otherwise."
+    detail: String
+}
+
+"Documents the EMBEDDINGS treatment is for. Those it failed on for good are in neither number."
+type SemanticSearchDocuments {
+    "Processed. A document without text counts here too, though it can't be found."
+    done: Int!
+    "Waiting or being processed, so semantic search doesn't find them yet."
+    pending: Int!
+}
+
+"Where the setup of semantic search stands. Semantic search works only when it is READY."
+enum SemanticSearchSetupStatus {
+    "PostgreSQL doesn't have pgvector 0.7 or newer, or can no longer load it. Install it, then call checkSemanticSearch."
+    EXTENSION_NOT_INSTALLED
+    "pgvector is available, but no administrator has enabled semantic search."
+    NOT_ENABLED
+    "Enterfind's database user isn't allowed to switch pgvector on. A database administrator has to."
+    ADMINISTRATOR_NEEDED
+    "This computer can't run the built-in embedding model, and no AI provider embedding model is set."
+    BUILT_IN_MODEL_UNSUPPORTED
+    "The built-in embedding model is being downloaded."
+    DOWNLOADING_MODEL
+    "The download failed; detail says why. Fix that, then call enableSemanticSearch again."
+    MODEL_DOWNLOAD_FAILED
+    "The AI provider chosen for embeddings isn't answering, or its address or API key is missing."
+    PROVIDER_UNAVAILABLE
+    READY
+}
+
 enum TreatmentType {
     NAME_AND_PATH
     CONTENT
@@ -495,6 +718,8 @@ enum TreatmentType {
     OBJECT_DETECTION
     FACE_DETECTION
     FACE_RECOGNITION
+    "Makes the text found by CONTENT and OCR searchable by meaning. Can be added only while semanticSearchStatus is READY."
+    EMBEDDINGS
 }
 
 input AddDataSourceTreatmentInput {
@@ -523,6 +748,13 @@ type Item {
     downloadLink: String
     rawBase64Content: String
     previewLink: String
+    "How close the item's best chunk is to the query, at most 1. Comparable within one search only. Null unless found by a semantic search."
+    score: Float
+    """
+    The part of the item's text closest in meaning to the query: why it ranked where it did, not
+    necessarily where the answer is. Null unless found by a semantic search, or if the text has just changed.
+    """
+    matchedChunk: String
     # Detected faces with their identity labels, in face-index order. Resolved lazily — only
     # queries that ask for it pay for the lookup. The detectedface attribute lists the names in a
     # photo; this says which face carries which, keyed by the same index the crop URL uses.
@@ -556,7 +788,10 @@ type SearchResult {
     searchString: String
     offset: Int!
     howmany: Int!
+    "All matches of a keyword search. For a semantic search, the closest documents: never more than 100, and not a count of matches."
     totalHits: Int!
+    searchMode: SearchMode!
+    sortBy: SearchSortField!
     sortDirection: SortDirection!
     items: [Item!]!
 }
@@ -654,6 +889,31 @@ enum SearchOperation {
     `NOT_LIKE annual report` excludes every item holding both words anywhere in one value.
     """
     NOT_LIKE
+}
+
+"How a search string is understood."
+enum SearchMode {
+    "Finds the words of the search string in attributes and document text, and returns every match."
+    KEYWORD
+    """
+    Finds documents by what they mean, in any language the embedding model supports. The whole search
+    string, which is required, is one description, such as `overnight stay in Hamburg`: a few descriptive
+    words work best, and prefixes and operators have no special meaning. Double quotes don't ask for an
+    exact phrase; around the whole string they are ignored.
+
+    Filters are applied first, then the closest 100 of the remaining documents are returned. Something is
+    nearly always returned, relevant or not, so judge by `matchedChunk`. For exact names, numbers and codes, use
+    KEYWORD or add a condition. Fails with the reason while `semanticSearchStatus` isn't READY.
+    """
+    SEMANTIC
+}
+
+"What search results are sorted by."
+enum SearchSortField {
+    "Closest in meaning first. Semantic search only."
+    RELEVANCE
+    "By modified date, in the order given by `sortDirection`. For a semantic search this reorders the same documents."
+    MODIFIED
 }
 
 enum SortDirection {
@@ -798,6 +1058,8 @@ type SavedQuery {
     name: String!
     searchString: String
     queryConditions: [SearchCondition!]!
+    searchMode: SearchMode!
+    sortBy: SearchSortField!
     sortDirection: SortDirection!
     dateCreated: String!
 }
@@ -805,5 +1067,9 @@ type SavedQuery {
 input CreateSavedQueryInput {
     searchString: String
     queryConditions: [SearchConditionInput!]
+    "Defaults to KEYWORD. SEMANTIC needs a search string."
+    searchMode: SearchMode
+    "Defaults as in `search`."
+    sortBy: SearchSortField
     sortDirection: SortDirection
 }

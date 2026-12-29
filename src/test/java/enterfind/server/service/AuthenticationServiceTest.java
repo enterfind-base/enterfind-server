@@ -7,7 +7,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.Timestamp;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -18,6 +20,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.context.ActiveProfiles;
+
+import dev.samstevens.totp.code.DefaultCodeGenerator;
+import dev.samstevens.totp.code.HashingAlgorithm;
+import dev.samstevens.totp.exceptions.CodeGenerationException;
 
 import enterfind.server.BaseDatabaseTest;
 import enterfind.server.dao.HumanUserDao;
@@ -46,7 +52,6 @@ public class AuthenticationServiceTest extends BaseDatabaseTest {
     @Autowired
     private UserSettingsDao userSettingsDao;
 
-    @SuppressWarnings("unused")
     @Autowired
     private SessionDao sessionDao;
 
@@ -128,9 +133,83 @@ public class AuthenticationServiceTest extends BaseDatabaseTest {
         UserCreationResult created = authenticationService.createUser("testuser", UserLevel.ADMIN, null);
         humanUserDao.update(created.user().id(), null, null, false);
 
-        assertThrows(InvalidArgumentException.class, () -> {
-            authenticationService.login("testuser", "123456", false);
+        // With the right code, so that only the disabled account can be the reason
+        InvalidArgumentException e = assertThrows(InvalidArgumentException.class, () -> {
+            authenticationService.login("testuser", currentTotpCode(created.totpSecret()), false);
         });
+        assertEquals("Account is disabled", e.getMessage());
+    }
+
+    /** The code an authenticator app would show now. */
+    private static String currentTotpCode(String secret) throws CodeGenerationException {
+        return new DefaultCodeGenerator(HashingAlgorithm.SHA1)
+            .generate(secret, Math.floorDiv(Instant.now().getEpochSecond(), 30));
+    }
+
+    @Test
+    public void testLogin_validTotpCode() throws Exception {
+        UserCreationResult created = authenticationService.createUser("testuser", UserLevel.ADMIN, null);
+
+        Session session = authenticationService.login("testuser", currentTotpCode(created.totpSecret()), false);
+
+        assertEquals(created.user().id(), session.userId());
+        assertEquals("testuser", authenticationService.validateToken(session.token()).orElseThrow().nickname());
+        assertWithinSeconds(LocalDateTime.now(),
+            humanUserDao.findById(created.user().id()).orElseThrow().dateLastLogin());
+        // As stored, because that is what decides when the session ends
+        Session stored = sessionDao.findByToken(session.token()).orElseThrow();
+        assertFalse(stored.isRememberMe());
+        assertWithinSeconds(LocalDateTime.now().plusDays(1), stored.dateExpires());
+    }
+
+    @Test
+    public void testLogin_rememberMe() throws Exception {
+        UserCreationResult created = authenticationService.createUser("testuser", UserLevel.ADMIN, null);
+
+        Session session = authenticationService.login("testuser", currentTotpCode(created.totpSecret()), true);
+
+        Session stored = sessionDao.findByToken(session.token()).orElseThrow();
+        assertTrue(stored.isRememberMe());
+        assertWithinSeconds(LocalDateTime.now().plusDays(30), stored.dateExpires());
+    }
+
+    @Test
+    public void testLogin_expiryFollowsTheSettings() throws Exception {
+        userSettingsDao.setSetting(UserSettingName.SESSION_DURATION_MINUTES, "15");
+        userSettingsDao.setSetting(UserSettingName.REMEMBER_ME_DURATION_DAYS, "7");
+        String secret = authenticationService.createUser("testuser", UserLevel.ADMIN, null).totpSecret();
+
+        Session normal = authenticationService.login("testuser", currentTotpCode(secret), false);
+        Session remembered = authenticationService.login("testuser", currentTotpCode(secret), true);
+
+        assertWithinSeconds(LocalDateTime.now().plusMinutes(15), normal.dateExpires());
+        assertWithinSeconds(LocalDateTime.now().plusDays(7), remembered.dateExpires());
+    }
+
+    @Test
+    public void testValidateToken_rememberedSessionExpires() throws Exception {
+        String secret = authenticationService.createUser("testuser", UserLevel.ADMIN, null).totpSecret();
+        Session session = authenticationService.login("testuser", currentTotpCode(secret), true);
+        assertTrue(authenticationService.validateToken(session.token()).isPresent());
+
+        dbAccess.update("UPDATE SESSIONS SET date_expires = ? WHERE token = ?",
+            Timestamp.valueOf(LocalDateTime.now().minusSeconds(1)), session.token());
+
+        assertFalse(authenticationService.validateToken(session.token()).isPresent());
+    }
+
+    @Test
+    public void testLoginWithRecoveryCode_inactiveUser() {
+        UserCreationResult created = authenticationService.createUser("testuser", UserLevel.ADMIN, null);
+        humanUserDao.update(created.user().id(), null, null, false);
+
+        InvalidArgumentException e = assertThrows(InvalidArgumentException.class, () -> {
+            authenticationService.loginWithRecoveryCode("testuser", created.recoveryCodes().get(0));
+        });
+
+        assertEquals("Account is disabled", e.getMessage());
+        assertEquals(10, humanUserDao.countRecoveryCodes(created.user().id()), "The code should not be used up");
+        assertEquals(0, sessionDao.countValidSessionsForUser(created.user().id()));
     }
 
     @Test

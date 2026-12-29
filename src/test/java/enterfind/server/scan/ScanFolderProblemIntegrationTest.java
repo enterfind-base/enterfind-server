@@ -223,7 +223,7 @@ class ScanFolderProblemIntegrationTest extends BaseDatabaseTest {
 
         DataSourceInterface reloaded = dataSourceDao.findById(testDataSource.id()).orElseThrow();
         assertEquals(DataSourceStatus.IDLE, reloaded.getStatus(),
-                "the finally block still restores IDLE");
+                "the finally block still ends SCANNING");
         assertNull(reloaded.getDateLastScanned(),
                 "date_last_scanned is not stamped, which is the visible signal for a dead root");
         assertEquals(0, foldersWithProblems(), "root failure is not counted as a folder problem");

@@ -282,7 +282,8 @@ function formatType(type) {
 function formatStatus(status) {
     const statusConfig = {
         'IDLE': { label: 'Idle', class: 'status-idle' },
-        'SCANNING': { label: 'Scanning', class: 'status-scanning' }
+        'SCANNING': { label: 'Scanning', class: 'status-scanning' },
+        'PROCESSING': { label: 'Processing', class: 'status-processing' }
     };
     const config = statusConfig[status] || { label: status, class: 'status-unknown' };
     return `<span class="status-badge ${config.class}">${escapeHtml(config.label)}</span>`;

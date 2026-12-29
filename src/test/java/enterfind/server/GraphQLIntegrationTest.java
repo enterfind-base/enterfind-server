@@ -105,6 +105,35 @@ public class GraphQLIntegrationTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void testAboutQueryWithDatabase() throws Exception {
+        var database = graphQLClient.executeAndParse(
+                "{ about { database { version extensions { name purpose required status version } } } }")
+                .path("data").path("about").path("database");
+
+        assertThat(database.path("version").asString()).isNotBlank();
+        assertThat(database.path("extensions").findValuesAsString("name"))
+                .containsExactly("pg_trgm", "vector", "pg_stat_statements");
+        assertThat(database.path("extensions").path(0).path("status").asString()).isEqualTo("ENABLED");
+    }
+
+    @Test
+    public void testRunDatabaseMaintenance() throws Exception {
+        var started = graphQLClient.executeAndParse("mutation { runDatabaseMaintenance { status dateStarted } }")
+                .path("data").path("runDatabaseMaintenance");
+        assertThat(started.path("status").asString()).isIn("RUNNING", "FINISHED");
+        assertThat(started.path("dateStarted").asString()).isNotBlank();
+
+        String status = "RUNNING";
+        for (int i = 0; i < 600 && status.equals("RUNNING"); i++) {
+            Thread.sleep(100);
+            status = graphQLClient.executeAndParse(
+                    "{ about { database { maintenance { status durationSeconds error } } } }")
+                    .path("data").path("about").path("database").path("maintenance").path("status").asString();
+        }
+        assertThat(status).isEqualTo("FINISHED");
+    }
+
+    @Test
     public void testSearchQueryWithMetadata() {
         String query = "{ search(skip: 0, howmany: 10) { offset howmany totalHits items { name folder mimeType dateCreated dateModified downloadLink } } }";
         ResponseEntity<String> response = graphQLClient.execute(query);

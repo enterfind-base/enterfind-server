@@ -98,6 +98,26 @@ else
 fi
 export LOG_DIR
 
+# The home folder keeps downloaded models and may be a volume that outlives the
+# container. usermod above hands over only what belonged to the image's own uid,
+# so after PUID changes the files would still belong to the previous one, and
+# downloads would fail. Only the folder itself and what the app creates in it:
+# never everything below, because documents may be mounted there. Best-effort,
+# like the logs.
+# The folder goes to root first and to the app last. Without CAP_DAC_OVERRIDE (the
+# TrueNAS setup) root can't look into a folder of another user, so it wouldn't find
+# the two inside. And if this is interrupted, the next start does it again.
+APP_HOME=/home/enterfind
+if [ "$(stat -c '%u' "$APP_HOME" 2>/dev/null)" != "$(id -u enterfind)" ]; then
+  chown root "$APP_HOME" 2>/dev/null || true
+  for dir in .enterfind .djl.ai; do
+    if [ -d "$APP_HOME/$dir" ]; then
+      chown -R enterfind:enterfind "$APP_HOME/$dir" 2>/dev/null || true
+    fi
+  done
+  chown enterfind:enterfind "$APP_HOME" 2>/dev/null || true
+fi
+
 # Defaults for all runtime-configurable startup variables live here, next to
 # where they're consumed - this is the single place to touch when adding,
 # removing, or renaming one.

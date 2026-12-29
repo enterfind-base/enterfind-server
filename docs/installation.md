@@ -8,11 +8,11 @@ Enterfind is a single Spring Boot application backed by a PostgreSQL database. T
 
 ## What Enterfind needs
 
-- **PostgreSQL** — a database and a user. The minimal Compose setup runs Postgres 16; the app talks standard JDBC, so a managed or external Postgres works equally well.
+- **PostgreSQL** — a database and a user. The Compose files run PostgreSQL 18 with pgvector; the app talks standard JDBC, so a managed or external Postgres works equally well. pgvector 0.7 or newer is needed only for [semantic search](semantic-search.md#1-make-pgvector-available).
 - **A JVM to run it** — Java 25, if you run the jar directly. The Docker image already bundles a Temurin 25 JRE, so you only need Java yourself when running from source or from a bare jar.
 - **Tesseract** — only for the [OCR](treatment-ocr.md) treatment. The Docker image bundles Tesseract with models for every script OCR supports: English, French, German, Spanish, Hebrew, simplified Chinese, Japanese, Korean, Bengali, Tamil and Thai, plus the Cyrillic, Arabic, Greek, Devanagari, Telugu and Kannada script models — see [Supported scripts](treatment-ocr.md#supported-scripts). If you run the jar directly and want OCR, install Tesseract (and the language packs you need) on the host.
 
-Object and face detection run on ONNX Runtime, which is bundled in the jar — no separate install.
+Object and face detection and the built-in model for semantic search run on ONNX Runtime, which is bundled in the jar — no separate install. Their models are downloaded when they are first needed and kept in the home folder.
 
 The installer brings all of this with it: Java, PostgreSQL and Tesseract with the OCR models above, and it generates the passwords and the encryption key.
 
@@ -84,7 +84,7 @@ cp .env.minimal.template .env   # then fill in DB_PASSWORD and ENTERFIND_ENCRYPT
 docker compose -f docker-compose.minimal.yml up -d
 ```
 
-It wires up just `postgres` and `enterfind`, with a bind-mount for logs and a commented-out example for mounting the documents you want to index. Reach it at `http://<host>:8080`. For access from outside your network, enable [Remote Access](remote-access.md) — that gives you a public URL through Enterfind's tunnel without any proxy, TLS or AWS machinery.
+It wires up just `postgres` and `enterfind`, with a bind-mount for logs, volumes for the database and downloaded models, and a commented-out example for mounting the documents you want to index. Reach it at `http://<host>:8080`. For access from outside your network, enable [Remote Access](remote-access.md) — that gives you a public URL through Enterfind's tunnel without any proxy, TLS or AWS machinery.
 
 ### Compose: external PostgreSQL
 
@@ -104,11 +104,16 @@ services:
       ENTERFIND_ENCRYPTION_KEY: ${ENTERFIND_ENCRYPTION_KEY}
     volumes:
       - ./logs:/app/logs
+      - enterfind_home:/home/enterfind  # downloaded models
+
+volumes:
+  enterfind_home:
 ```
 
 Notes:
 - If the managed provider requires TLS, append the driver's SSL parameters to the JDBC URL, e.g. `…/enterfind?sslmode=require`.
 - Create the database and user out-of-band (the app doesn't create the database itself; the bundled Postgres container did that via its init variables, which you've now removed).
+- For [semantic search](semantic-search.md#1-make-pgvector-available), the database server also needs pgvector 0.7 or newer. Everything else works without it.
 - This same shape works with a Postgres running directly on the host — use `host.docker.internal` (Docker Desktop) or the host's LAN IP as the JDBC host.
 
 ### Compose: behind your own proxy

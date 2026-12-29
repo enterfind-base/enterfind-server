@@ -7,8 +7,9 @@ A saved query is a [search](search.md) you've named and stored so you can run it
 A saved query captures the reusable parts of a search:
 
 - the **search string**,
-- the **conditions** (the structured filters on item attributes), and
-- the **sort direction**.
+- the **conditions** (the structured filters on item attributes),
+- the **search mode**, keyword or [semantic](semantic-search.md), and
+- the **sort order**.
 
 Recalling it restores those, so you land on the same search you saved. It's the definition of a search that's kept, not a frozen snapshot of results — run a saved query again after your corpus has changed and it reflects the current state, including items scanned since you saved it.
 
@@ -18,7 +19,7 @@ A saved query belongs to the user who created it. Your saved queries are yours; 
 
 ## Creating and removing them
 
-You create a saved query from a search you've built — the current search string, conditions, and sort direction are what get stored under the name. You can delete a saved query when you no longer need it. Both actions are also available through [the API](api.md) (`createSavedQuery` / `deleteSavedQuery`), so tooling can manage them alongside everything else.
+You create a saved query from a search you've built — the current search string, conditions, search mode, and sort order are what get stored under the name. You can delete a saved query when you no longer need it. Both actions are also available through [the API](api.md) (`createSavedQuery` / `deleteSavedQuery`), so tooling can manage them alongside everything else.
 
 ## When to use one
 

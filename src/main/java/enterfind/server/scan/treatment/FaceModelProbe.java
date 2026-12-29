@@ -90,11 +90,7 @@ public class FaceModelProbe {
 
             FaceEmbeddingTranslator translator = new FaceEmbeddingTranslator(FaceEmbeddingPreproc.RGB_CENTERED);
             DjlBootstrap.ensureInitialized();
-            Criteria<Image, float[]> criteria = Criteria.builder()
-                    .setTypes(Image.class, float[].class)
-                    .optModelPath(modelDir)
-                    .optModelName(TreatmentUtils.HASH_CACHED_MODEL_NAME)
-                    .optEngine("OnnxRuntime")
+            Criteria<Image, float[]> criteria = OnnxModels.criteria(Image.class, float[].class, modelDir)
                     .optTranslator(translator)
                     .build();
 

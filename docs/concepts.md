@@ -8,7 +8,7 @@ A place documents live that Enterfind can read. Enterfind supports three kinds: 
 
 ## Scan
 
-The act of walking a data source to discover its files. Each scan reconciles what's on the source with what Enterfind already knows: new files become new items, changed files are marked updated, and treatments run against whatever needs them. A source is either **IDLE** or **SCANNING** at any moment. Scans run on demand or on the source's cron schedule.
+The act of walking a data source to discover its files. Each scan reconciles what's on the source with what Enterfind already knows: new files become new items, changed files are marked updated, and treatments run against whatever needs them. A source is **SCANNING** during a scan, **PROCESSING** while its items are processed outside a scan, and otherwise **IDLE**. Scans run on demand or on the source's cron schedule.
 
 ## Item
 
@@ -20,7 +20,7 @@ The path structure within a data source. Items belong to folders, and search can
 
 ## Treatment
 
-A unit of processing applied to items in a data source. Enterfind ships six: **Name and Path**, **Content**, **OCR**, **Object Detection**, **Face Detection**, and **Face Recognition**. Most are enabled per data source, so different sources can be processed differently; **Name and Path is always enabled** everywhere. See [Treatments](treatments.md).
+A unit of processing applied to items in a data source. Enterfind ships seven: **Name and Path**, **Content**, **OCR**, **Object Detection**, **Face Detection**, **Face Recognition**, and **Embeddings**. Most are enabled per data source, so different sources can be processed differently; **Name and Path is always enabled** everywhere. See [Treatments](treatments.md).
 
 ## Treatment status
 
@@ -38,9 +38,21 @@ A count of how many items share each value of a given attribute key — the mech
 
 A single structured filter on a search: an attribute key, an operation (equal, not-equal, greater, less, like, not-like), and a value. Conditions combine with a free-text search string and a folder scope. See [Search](search.md).
 
+## Keyword search and semantic search
+
+The two ways to use a search string. **Keyword search**, the default, finds every item that contains the words. **Semantic search** finds the documents closest in meaning to a description, whichever words they use; an administrator has to set it up first. See [Search](search.md) and [Semantic Search](semantic-search.md).
+
+## Chunk
+
+A section of a document's text, about a page or less, that semantic search compares with your query as a unit. A document ranks by its best chunk, which is shown with the result.
+
+## Embedding
+
+A list of numbers, also called a vector, that an **embedding model** computes so that similar things get similar numbers. Enterfind uses embeddings in two separate places, each with its own model: of text chunks, for [semantic search](semantic-search.md#the-embedding-model), and of faces, for [Face Recognition](treatment-face-recognition.md).
+
 ## Saved query
 
-A named, stored search — its search string, conditions, and sort direction — that a user can recall and re-run later. Personal to the user who created it. See [Saved Queries](saved-queries.md).
+A named, stored search — its search string, conditions, search mode, and sort order — that a user can recall and re-run later. Personal to the user who created it. See [Saved Queries](saved-queries.md).
 
 ## User level
 

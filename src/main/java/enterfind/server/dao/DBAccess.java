@@ -6,10 +6,13 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import javax.sql.DataSource;
 
+import org.postgresql.PGStatement;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.jdbc.core.ArgumentPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementCreator;
 import org.springframework.jdbc.core.RowMapper;
@@ -40,6 +43,12 @@ public class DBAccess {
      * Setting to 0 means no timeout (unlimited).
      */
     private static final int NO_TIMEOUT = 0;
+
+    /**
+     * Rows changed per statement when there may be many. One statement for all of them can exceed the query
+     * timeout: a single item can cascade to a few hundred rows (item_treatments, results, previews, vectors).
+     */
+    static final int BATCH_SIZE = 500;
 
     private final JdbcTemplate jdbcTemplate;
     private final QueryPerformanceEvaluator performanceEvaluator;
@@ -151,6 +160,24 @@ public class DBAccess {
     }
 
     /**
+     * Like {@link #query}, but PostgreSQL plans the query for these arguments every time. Otherwise, once a
+     * connection has run it about ten times, PostgreSQL may settle on one plan for all arguments. For a query
+     * whose best plan depends on them, that can be the difference between one second and a timeout.
+     * @throws SystemIssueException if query exceeds timeout
+     */
+    @NonNull
+    public <T> List<T> queryWithFreshPlan(@NonNull String sql, @NonNull RowMapper<T> rowMapper, Object... args) {
+        performanceEvaluator.evaluateIfNeeded(sql, args);
+        return queryWithPreparedStatement(connection -> {
+            PreparedStatement statement = connection.prepareStatement(sql);
+            // 0 means: never keep it as a prepared statement on the server.
+            statement.unwrap(PGStatement.class).setPrepareThreshold(0);
+            new ArgumentPreparedStatementSetter(args).setValues(statement);
+            return statement;
+        }, rowMapper);
+    }
+
+    /**
      * Query for a single object using a RowMapper.
      * Automatically evaluates query performance on first execution.
      * @throws SystemIssueException if query exceeds timeout
@@ -229,6 +256,44 @@ public class DBAccess {
     public int updateWithPreparedStatement(PreparedStatementCreator psc) {
         // No performance evaluation here; caller should ensure this is needed
         return executeWithTimeout(() -> jdbcTemplate.update(psc));
+    }
+
+    /**
+     * Update or delete the rows with these ids, {@link #BATCH_SIZE} at a time, so that each statement stays
+     * inside the query timeout.
+     *
+     * <p>Called in a transaction, all batches belong to it. Otherwise <b>each batch is committed on its own</b>,
+     * and one that fails leaves the earlier ones done: then running the operation again must finish the job.
+     *
+     * @param sql ends its parameters with the ids, as in {@code id = ANY(?)}
+     * @param argsBeforeIds its other parameters
+     * @return the number of rows affected by all batches
+     * @throws SystemIssueException if a batch exceeds the timeout, or the thread is interrupted
+     */
+    public int updateInBatches(@NonNull List<String> ids, @NonNull String sql, Object... argsBeforeIds) {
+        int[] affected = {0};
+        forEachBatch(ids, batch -> affected[0] += updateWithPreparedStatement(connection -> {
+            PreparedStatement statement = connection.prepareStatement(sql);
+            for (int i = 0; i < argsBeforeIds.length; i++) {
+                statement.setObject(i + 1, argsBeforeIds[i]);
+            }
+            statement.setArray(argsBeforeIds.length + 1, connection.createArrayOf("varchar", batch.toArray()));
+            return statement;
+        }));
+        return affected[0];
+    }
+
+    /**
+     * For a batch that takes more than one statement. Either gets through all ids or throws: a caller must
+     * never go on to its next step with some of the rows still there.
+     */
+    static void forEachBatch(List<String> ids, Consumer<List<String>> action) {
+        for (int from = 0; from < ids.size(); from += BATCH_SIZE) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new SystemIssueException("Interrupted after " + from + " of " + ids.size() + " rows");
+            }
+            action.accept(ids.subList(from, Math.min(from + BATCH_SIZE, ids.size())));
+        }
     }
 
     /**

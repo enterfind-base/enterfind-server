@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import enterfind.server.exception.InvalidArgumentException;
 import enterfind.server.model.FacetValue;
 import enterfind.server.model.FieldNameConstants;
+import enterfind.server.model.SemanticMatch;
 import enterfind.server.model.input.SearchConditionInput;
 import enterfind.server.scan.Item;
 
@@ -23,7 +24,8 @@ public class SearchDAO {
 
     private static final int MAX_RESULTS_LIMIT = 1000;
     private static final int MAX_SEARCH_CONDITIONS = 50;
-    private static final int MAX_STRING_LENGTH = 1000;
+    /** Also the longest search string. */
+    public static final int MAX_STRING_LENGTH = 1000;
     /**
      * Shortest pattern pg_trgm can extract a trigram from. Below this the trigram index returns
      * every row in the table and rechecks all of them against the heap — measured at 13 s for a
@@ -32,9 +34,11 @@ public class SearchDAO {
     private static final int MIN_TRIGRAM_PATTERN_LENGTH = 3;
 
     private final DBAccess dbAccess;
+    private final ChunkEmbeddingDao chunkEmbeddingDao;
 
-    public SearchDAO(DBAccess dbAccess) {
+    public SearchDAO(DBAccess dbAccess, ChunkEmbeddingDao chunkEmbeddingDao) {
         this.dbAccess = dbAccess;
+        this.chunkEmbeddingDao = chunkEmbeddingDao;
     }
 
 
@@ -50,8 +54,26 @@ public class SearchDAO {
     public List<Item> search(List<SearchConditionInput> searchConditions, String name, String folder, String searchString,
             int skip, int howmany, SortDirection sortDirection) {
         validateSearchString(searchString);
+        validatePaging(skip, howmany);
+        List<SearchConditionInput> conds = (searchConditions == null) ? List.of() : searchConditions;
+        validateFilters(conds, name, folder);
 
-        // Validate pagination parameters
+        // Build SQL based on whether FTS is needed
+        SqlWithParams sqlWithParams;
+        if (hasFTSSearch(conds, searchString)) {
+            sqlWithParams = buildSearchSqlWithFTS(conds, name, folder, searchString, skip, howmany, sortDirection);
+        } else {
+            sqlWithParams = buildSearchSqlWithoutFTS(conds, name, folder, skip, howmany, sortDirection);
+        }
+
+        // Execute query
+        List<Item> results = dbAccess.query(Objects.requireNonNull(sqlWithParams.getSql()), new ItemRowMapper(), sqlWithParams.getParametersArray());
+
+        return results;
+    }
+
+    /** The limits on skip and howmany, the same in both search modes. */
+    public static void validatePaging(int skip, int howmany) {
         if (skip < 0) {
             throw new InvalidArgumentException("Skip parameter must be non-negative, got: " + skip);
         }
@@ -62,7 +84,9 @@ public class SearchDAO {
             throw new InvalidArgumentException(
                     "Howmany parameter exceeds maximum limit of " + MAX_RESULTS_LIMIT + ", got: " + howmany);
         }
+    }
 
+    private static void validateFilters(List<SearchConditionInput> conds, String name, String folder) {
         // Validate string parameters
         if (name != null && name.length() > MAX_STRING_LENGTH) {
             throw new InvalidArgumentException(
@@ -73,7 +97,6 @@ public class SearchDAO {
                     "Folder parameter exceeds maximum length of " + MAX_STRING_LENGTH + " characters");
         }
         // Validate search conditions list
-        List<SearchConditionInput> conds = (searchConditions == null) ? List.of() : searchConditions;
         if (conds.size() > MAX_SEARCH_CONDITIONS) {
             throw new InvalidArgumentException("Number of search conditions exceeds maximum limit of "
                     + MAX_SEARCH_CONDITIONS + ", got: " + conds.size());
@@ -99,37 +122,33 @@ public class SearchDAO {
                 throw new InvalidArgumentException("Search condition operation cannot be null");
             }
         }
-
-        // Build SQL based on whether FTS is needed
-        SqlWithParams sqlWithParams;
-        if (hasFTSSearch(conds, searchString)) {
-            sqlWithParams = buildSearchSqlWithFTS(conds, name, folder, searchString, skip, howmany, sortDirection);
-        } else {
-            sqlWithParams = buildSearchSqlWithoutFTS(conds, name, folder, skip, howmany, sortDirection);
-        }
-
-        // Execute query
-        List<Item> results = dbAccess.query(Objects.requireNonNull(sqlWithParams.getSql()), new ItemRowMapper(), sqlWithParams.getParametersArray());
-       
-        return results;
     }
 
     /**
      * Build search SQL for queries without FTS optimization.
+     *
+     * <p>With conditions, the matching items are found first, for the reason given at
+     * {@link #buildSearchSqlWithFTS}: PostgreSQL knows how many items have a value
+     * ({@link Schema#ITEM_ATTRIBUTE_STATISTICS}) but not how old they are, so it would check item after
+     * item from the newest on, expecting to find a page of matches soon.
      */
-    private SqlWithParams buildSearchSqlWithoutFTS(List<SearchConditionInput> searchConditions, String name,
+    SqlWithParams buildSearchSqlWithoutFTS(List<SearchConditionInput> searchConditions, String name,
             String folder, int skip, int howmany, SortDirection sortDirection) {
 
-        // Build WHERE clause and parameters
+        boolean findMatchesFirst = !searchConditions.isEmpty();
+        SqlWithParams matching = matchingItems(searchConditions, name, folder, null);
         WhereClauseBuilder whereBuilder = buildWhereClause(searchConditions, name, folder);
 
         // Build the complete SQL query - join with DATA_SOURCES to get datasource name and type
-        StringBuilder sql = new StringBuilder(
-            "SELECT i.id, i.datasource_id, i.name, i.path, i.time_created, i.time_modified, i.size_bytes, i.content_hash, i.mime_type, i.date_scanned, "
+        StringBuilder sql = new StringBuilder();
+        if (findMatchesFirst) {
+            sql.append("WITH matched_items AS MATERIALIZED (").append(matching.getSql()).append(") ");
+        }
+        sql.append("SELECT i.id, i.datasource_id, i.name, i.path, i.time_created, i.time_modified, i.size_bytes, i.content_hash, i.mime_type, i.date_scanned, "
                 + "ds.name as datasource_name, ds.type as datasource_type "
                 + " FROM ITEMS i "
                 + " JOIN DATA_SOURCES ds ON ds.id = i.datasource_id ");
-        sql.append(whereBuilder.getWhereClause());
+        sql.append(findMatchesFirst ? "JOIN matched_items mi ON mi.id = i.id" : whereBuilder.getWhereClause());
 
         // Order by time_modified with specified direction (default to DESC for newest first)
         SortDirection direction = (sortDirection == null) ? SortDirection.DESC : sortDirection;
@@ -309,78 +328,96 @@ public class SearchDAO {
                     .collect(Collectors.toList());
         }
 
-        // Build query with appropriate path
-        String sql;
-        List<Object> params;
+        return facetValues(normalizedKey, matchingItems(conds, name, folder, searchString));
+    }
 
-        if (hasFTSSearch(conds, searchString)) {
-            // Use FTS path with combined CTE
-            FTSConditionSeparator separator = separateFTSConditions(conds, searchString);
-            params = new ArrayList<>(separator.getParameters());
-
-            // Build combined CTE: fts_matches first, then matched_items using it
-            StringBuilder sqlBuilder = new StringBuilder();
-            sqlBuilder.append("WITH fts_matches AS (");
-            sqlBuilder.append(String.join(" INTERSECT ", separator.getFtsSubqueries()));
-            sqlBuilder.append("), matched_items AS (");
-            sqlBuilder.append("SELECT i.id FROM ITEMS i JOIN fts_matches fm ON fm.item_id = i.id");
-
-            // Add non-FTS conditions
-            List<String> additionalWhere = buildAdditionalWhereClauses(name, folder, separator.getNonFTSConditions(), params);
-            if (!additionalWhere.isEmpty()) {
-                sqlBuilder.append(" WHERE ").append(String.join(" AND ", additionalWhere));
-            }
-
-            sqlBuilder.append(") ");
-            sqlBuilder.append("SELECT itr.value, COUNT(DISTINCT mi.id) as count ");
-            sqlBuilder.append("FROM matched_items mi ");
-            sqlBuilder.append("JOIN ITEM_TREATMENTS it ON it.item_id = mi.id ");
-            sqlBuilder.append("JOIN ").append(tableName).append(" itr ON itr.item_treatment_id = it.id ");
-            sqlBuilder.append("WHERE itr.key = ? ");
-            sqlBuilder.append("GROUP BY itr.value ");
-            sqlBuilder.append("ORDER BY count DESC ");
-            sqlBuilder.append("LIMIT 100");
-
-            sql = sqlBuilder.toString();
-        } else {
-            // Use non-FTS path
-            WhereClauseBuilder whereBuilder = buildWhereClause(conds, name, folder);
-            params = new ArrayList<>(whereBuilder.getParameters());
-
-            // Simple CTE for non-FTS
-            sql = "WITH matched_items AS (" +
-                    "  SELECT i.id FROM ITEMS i " +
-                    whereBuilder.getWhereClause() +
-                    ") " +
-                    "SELECT itr.value, COUNT(DISTINCT mi.id) as count " +
-                    "FROM matched_items mi " +
-                    "JOIN ITEM_TREATMENTS it ON it.item_id = mi.id " +
-                    "JOIN " + tableName + " itr ON itr.item_treatment_id = it.id " +
-                    "WHERE itr.key = ? " +
-                    "GROUP BY itr.value " +
-                    "ORDER BY count DESC " +
-                    "LIMIT 100";
+    /** Facet values among exactly these items: the results of a semantic search. */
+    public List<FacetValue> getFacetValuesOfItems(String key, List<String> itemIds) {
+        if (key == null || key.isBlank()) {
+            throw new InvalidArgumentException("Key parameter is required for getFacets");
         }
+        return facetValues(key.toLowerCase(), exactlyItems(itemIds));
+    }
 
+    private List<FacetValue> facetValues(String normalizedKey, SqlWithParams items) {
+        String tableName = isKnownLargeField(normalizedKey) ? "ITEM_TREATMENT_RESULTS_CONTENT" : "ITEM_TREATMENT_RESULTS";
+        String sql = "WITH matched_items AS (" + items.getSql() + ") " +
+                "SELECT itr.value, COUNT(DISTINCT mi.id) as count " +
+                "FROM matched_items mi " +
+                "JOIN ITEM_TREATMENTS it ON it.item_id = mi.id " +
+                "JOIN " + tableName + " itr ON itr.item_treatment_id = it.id " +
+                "WHERE itr.key = ? " +
+                "GROUP BY itr.value " +
+                "ORDER BY count DESC " +
+                "LIMIT 100";
+        List<Object> params = new ArrayList<>(items.getParameters());
         params.add(normalizedKey);
 
-        String sqlString = Objects.requireNonNull(sql);
-        List<Map<String, Object>> rows = dbAccess.queryForList(sqlString, params.toArray());
-
-        return rows.stream()
-                .map(row -> {
-                    String value = (String) row.get("value");
-                    Integer count = ((Number) row.get("count")).intValue();
-                    return new FacetValue(value, count);
-                })
+        return dbAccess.queryForList(sql, params.toArray()).stream()
+                .map(row -> new FacetValue((String) row.get("value"), ((Number) row.get("count")).intValue()))
                 .collect(Collectors.toList());
     }
 
+    /**
+     * The ids of the items that match these filters, as a query to build on: facets, attribute keys and
+     * semantic ranking all start from it, so they can't disagree about what a filter means.
+     *
+     * <p>With text terms, the full-text and trigram indexes are used first, for the reason given at
+     * {@link #buildSearchSqlWithFTS}.
+     */
+    SqlWithParams matchingItems(List<SearchConditionInput> searchConditions, String name, String folder,
+            String searchString) {
+        if (!hasFTSSearch(searchConditions, searchString)) {
+            WhereClauseBuilder where = buildWhereClause(searchConditions, name, folder);
+            return new SqlWithParams("SELECT i.id FROM ITEMS i " + where.getWhereClause(), where.getParameters());
+        }
+        FTSConditionSeparator separator = separateFTSConditions(searchConditions, searchString);
+        List<Object> params = new ArrayList<>(separator.getParameters());
+        StringBuilder sql = new StringBuilder("WITH fts_matches AS (")
+                .append(String.join(" INTERSECT ", separator.getFtsSubqueries()))
+                .append(") SELECT i.id FROM ITEMS i JOIN fts_matches fm ON fm.item_id = i.id");
+        List<String> where = buildAdditionalWhereClauses(name, folder, separator.getNonFTSConditions(), params);
+        if (!where.isEmpty()) {
+            sql.append(" WHERE ").append(String.join(" AND ", where));
+        }
+        return new SqlWithParams(sql.toString(), params);
+    }
+
+    private static SqlWithParams exactlyItems(List<String> itemIds) {
+        return new SqlWithParams("SELECT i.id FROM ITEMS i WHERE i.id = ANY (?)",
+                List.of((Object) itemIds.toArray(String[]::new)));
+    }
+
+    /**
+     * The items closest in meaning to the query vector, among those that match the filters; see
+     * {@link ChunkEmbeddingDao#findNearestItems}.
+     */
+    public List<SemanticMatch> findNearestItems(List<SearchConditionInput> searchConditions, String name,
+            String folder, float[] queryVector, String modelIdentity) {
+        List<SearchConditionInput> conds = (searchConditions == null) ? List.of() : searchConditions;
+        validateFilters(conds, name, folder);
+        boolean hasFilters = !conds.isEmpty() || (name != null && !name.isEmpty())
+                || (folder != null && !folder.isEmpty());
+        return chunkEmbeddingDao.findNearestItems(queryVector, modelIdentity,
+                hasFilters ? matchingItems(conds, name, folder, null) : null);
+    }
+
+    /** These items as search results, in no particular order. Ids that no longer exist are left out. */
+    public List<Item> findItems(List<String> itemIds) {
+        return dbAccess.query("""
+                SELECT i.id, i.datasource_id, i.name, i.path, i.time_created, i.time_modified, i.size_bytes,
+                    i.content_hash, i.mime_type, i.date_scanned,
+                    ds.name AS datasource_name, ds.type AS datasource_type
+                FROM ITEMS i
+                JOIN DATA_SOURCES ds ON ds.id = i.datasource_id
+                WHERE i.id = ANY (?)
+                """, new ItemRowMapper(), (Object) itemIds.toArray(String[]::new));
+    }
 
     /**
      * Helper class to hold SQL query and parameters
      */
-    private static class SqlWithParams {
+    static class SqlWithParams {
         private final String sql;
         private final List<Object> parameters;
 
@@ -391,6 +428,10 @@ public class SearchDAO {
 
         public String getSql() {
             return sql;
+        }
+
+        public List<Object> getParameters() {
+            return parameters;
         }
 
         public Object[] getParametersArray() {
@@ -496,8 +537,8 @@ public class SearchDAO {
                 "SELECT DISTINCT it.item_id " +
                 "FROM ITEM_TREATMENTS it " +
                 "JOIN ITEM_TREATMENT_RESULTS_CONTENT itr ON itr.item_treatment_id = it.id " +
-                "WHERE itr.value_tsv @@ " +
-                (term.phrase() ? "phraseto_tsquery('simple', ?)" : "to_tsquery('simple', ?)"));
+                "WHERE " + contentMatches(
+                    term.phrase() ? "phraseto_tsquery('simple', ?)" : "to_tsquery('simple', ?)"));
             separator.parameters.add(term.phrase() ? term.text() : prefixTsQuery(term.text()));
 
             // Parenthesised because INTERSECT binds tighter than UNION: joining bare "A UNION B"
@@ -643,7 +684,7 @@ public class SearchDAO {
             // tsquery by none. Conditions of "%" are already stored and rely on the former.
             if (isContentField) {
                 params.add("");
-                return "itr.value_tsv @@ plainto_tsquery('simple', ?)";
+                return contentMatches("plainto_tsquery('simple', ?)");
             }
             params.add("%%");
             return "itr.value ILIKE ?";
@@ -660,7 +701,7 @@ public class SearchDAO {
                     ? "phraseto_tsquery('simple', ?)" : "plainto_tsquery('simple', ?)");
                 params.add(term.text());
             }
-            return "itr.value_tsv @@ (" + String.join(" && ", factors) + ")";
+            return contentMatches(String.join(" && ", factors));
         }
 
         List<String> predicates = new ArrayList<>();
@@ -669,6 +710,18 @@ public class SearchDAO {
             params.add("%" + term.text() + "%");
         }
         return "(" + String.join(" AND ", predicates) + ")";
+    }
+
+    /**
+     * The predicate for document text that matches {@code tsQuery}.
+     *
+     * <p>The subquery hides the words from PostgreSQL's planner, which makes it use the text index. When it
+     * sees a word that is in most documents ("in", "the"), it reads the whole table instead: that looks
+     * cheap to it because it ignores that every {@code value_tsv} is stored outside its row. With 16,000
+     * texts this took 2 seconds for each such word, and 0.1 seconds with the index.
+     */
+    private static String contentMatches(String tsQuery) {
+        return "itr.value_tsv @@ (SELECT " + tsQuery + ")";
     }
 
     /**
@@ -931,60 +984,23 @@ public class SearchDAO {
             return getAllItemAttributeKeys();
         }
 
-        String sql;
-        List<Object> params;
+        return attributeKeys(matchingItems(conds, name, folder, searchString));
+    }
 
-        if (hasFTSSearch(conds, searchString)) {
-            // Use FTS CTE path — same pattern as getFacetValues() — to avoid correlated subqueries
-            // that scan every ITEMS row. This can be orders of magnitude faster when searchString
-            // or LIKE conditions are present because the FTS/trigram indexes are used first.
-            FTSConditionSeparator separator = separateFTSConditions(conds, searchString);
-            params = new ArrayList<>(separator.getParameters());
+    /** Attribute keys present on exactly these items: the results of a semantic search. */
+    public List<String> getItemAttributeKeysOfItems(List<String> itemIds) {
+        return attributeKeys(exactlyItems(itemIds));
+    }
 
-            StringBuilder sqlBuilder = new StringBuilder();
-            sqlBuilder.append("WITH fts_matches AS (");
-            sqlBuilder.append(String.join(" INTERSECT ", separator.getFtsSubqueries()));
-            sqlBuilder.append("), matched_items AS (");
-            sqlBuilder.append("SELECT i.id FROM ITEMS i JOIN fts_matches fm ON fm.item_id = i.id");
-
-            List<String> additionalWhere = buildAdditionalWhereClauses(name, folder, separator.getNonFTSConditions(), params);
-            if (!additionalWhere.isEmpty()) {
-                sqlBuilder.append(" WHERE ").append(String.join(" AND ", additionalWhere));
-            }
-
-            sqlBuilder.append(") ");
-            sqlBuilder.append("SELECT DISTINCT itr.key ");
-            sqlBuilder.append("FROM matched_items mi ");
-            sqlBuilder.append("JOIN ITEM_TREATMENTS it ON it.item_id = mi.id ");
-            // Only query the metadata table — content fields are not useful as facet keys
-            sqlBuilder.append("JOIN ITEM_TREATMENT_RESULTS itr ON itr.item_treatment_id = it.id ");
-            sqlBuilder.append("ORDER BY key");
-
-            sql = sqlBuilder.toString();
-        } else {
-            // Non-FTS path: build WHERE clause with correlated subqueries (fine when no text search)
-            WhereClauseBuilder whereBuilder = buildWhereClause(conds, name, folder);
-            params = new ArrayList<>(whereBuilder.getParameters());
-
-            sql = "WITH matched_items AS (" +
-                    "  SELECT i.id FROM ITEMS i " +
-                    whereBuilder.getWhereClause() +
-                    ") " +
-                    "SELECT DISTINCT itr.key " +
-                    "FROM matched_items mi " +
-                    "JOIN ITEM_TREATMENTS it ON it.item_id = mi.id " +
-                    // Only query the metadata table — content fields are not useful as facet keys
-                    "JOIN ITEM_TREATMENT_RESULTS itr ON itr.item_treatment_id = it.id " +
-                    "ORDER BY key";
-        }
-
-        List<Map<String, Object>> rows = dbAccess.queryForList(Objects.requireNonNull(sql), params.toArray());
-
-        List<String> keys = rows.stream()
-                .map(row -> (String) row.get("key"))
-                .collect(Collectors.toList());
-
-        return sortKeysByPriority(keys);
+    private List<String> attributeKeys(SqlWithParams items) {
+        // Only the metadata table: content fields are not useful as facet keys.
+        String sql = "WITH matched_items AS (" + items.getSql() + ") " +
+                "SELECT DISTINCT itr.key " +
+                "FROM matched_items mi " +
+                "JOIN ITEM_TREATMENTS it ON it.item_id = mi.id " +
+                "JOIN ITEM_TREATMENT_RESULTS itr ON itr.item_treatment_id = it.id " +
+                "ORDER BY key";
+        return sortKeysByPriority(dbAccess.queryForList(sql, String.class, items.getParametersArray()));
     }
 
     /**

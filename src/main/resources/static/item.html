@@ -109,9 +109,16 @@
         const searchString = params.get('q') || '';
         const searchConditions = params.get('conditions') ? JSON.parse(params.get('conditions')) : [];
         const selectedFacet = params.get('facet') || '';
+        const isSemantic = params.get('mode') === 'semantic';
 
         // Store item globally for use in renderAttributes
         let currentItem = null;
+
+        // The attributes on the page, key -> values
+        let shownAttributes = {};
+
+        // The part of the text that a semantic search matched, once known
+        let matchedChunk = null;
 
         // Note: modules are deferred and top-level await may complete after DOMContentLoaded,
         // so we check readyState instead of relying on the event
@@ -149,6 +156,10 @@
                 backLinkParams.set('facet', selectedFacet);
             }
 
+            if (isSemantic) {
+                backLinkParams.set('mode', 'semantic');
+            }
+
             // Build the back URL
             const backUrl = backLinkParams.toString() 
                 ? `index.html?${backLinkParams.toString()}` 
@@ -177,7 +188,13 @@
                     renderItem(result.items[0]);
                     // Load attributes if we have datasource info
                     if (dataSourceName && dataSourceType) {
+                        // Side by side: the model can take a while, and the text shouldn't wait for it
+                        const chunk = findMatchedChunk();
                         await loadItemAttributes();
+                        matchedChunk = await chunk;
+                        if (matchedChunk) {
+                            highlightMatchedChunk();
+                        }
                     }
                 } else {
                     showError('Item not found');
@@ -217,6 +234,41 @@
         }
 
         /**
+         * Repeat the semantic search for this item alone, to learn which part of it matched.
+         * Without an answer, the page is only missing a highlight.
+         */
+        async function findMatchedChunk() {
+            if (!isSemantic || !searchString) return null;
+            try {
+                // name and folder also match parts of names, so other items can come back too
+                const result = await searchItems({
+                    searchString,
+                    searchMode: 'SEMANTIC',
+                    searchConditions,
+                    name: itemName,
+                    folder: itemFolder || null,
+                    howmany: 100
+                });
+                const item = result.items.find(i => i.name === itemName && (i.folder || '') === itemFolder
+                    && i.dataSourceName === dataSourceName && i.dataSourceType === dataSourceType);
+                return item ? item.matchedChunk : null;
+            } catch (error) {
+                console.warn('Failed to find the matched chunk:', error);
+                return null;
+            }
+        }
+
+        /** Highlight the matched chunk in the text that is already on the page. */
+        function highlightMatchedChunk() {
+            $('attributesList').querySelectorAll('.detail-value[data-key]').forEach(field => {
+                if (isDocumentText(field.dataset.key)) {
+                    field.innerHTML = renderValues(field.dataset.key, shownAttributes[field.dataset.key]);
+                }
+            });
+            scrollToHighlights();
+        }
+
+        /**
          * Escape special regex characters
          */
         function escapeRegex(str) {
@@ -247,8 +299,9 @@
          * Apply highlighting to a value based on search context
          */
         function highlightValue(value, key) {
-            // 1. searchString terms (including quoted phrases)
-            const terms = searchString ? extractSearchTerms(searchString) : [];
+            // 1. searchString terms (including quoted phrases). A semantic search string is a
+            // description, so where its words happen to occur says nothing.
+            const terms = searchString && !isSemantic ? extractSearchTerms(searchString) : [];
 
             // 2. LIKE/EQUAL condition values for this key
             searchConditions.forEach(cond => {
@@ -257,6 +310,11 @@
                     terms.push(cond.value.replace(/%/g, ''));
                 }
             });
+
+            // 3. What a semantic search matched
+            if (matchedChunk && isDocumentText(key)) {
+                terms.push(matchedChunk);
+            }
 
             const patterns = terms.filter(t => t.length > 0)
                 // Longest first, so a phrase wins over the words inside it
@@ -271,7 +329,9 @@
             // split() with a capture group puts the matches at the odd indexes.
             const regex = new RegExp(`(${patterns.join('|')})`, 'gi');
             return String(value).split(regex)
-                .map((part, i) => i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part))
+                .map((part, i) => i % 2
+                    ? `<mark${part === matchedChunk ? ' data-matched-chunk' : ''}>${escapeHtml(part)}</mark>`
+                    : escapeHtml(part))
                 .join('');
         }
 
@@ -281,6 +341,39 @@
         function buildFaceCropUrlForItem(faceIndex) {
             if (!dataSourceType || !dataSourceName || !currentItem) return null;
             return buildFaceCropUrl(dataSourceType, dataSourceName, currentItem.folder || '', currentItem.name, faceIndex);
+        }
+
+        // Keys containing "content" should preserve whitespace (long-form text)
+        const shouldPreserveWhitespace = (key) => key.toLowerCase().includes('content');
+
+        // The attributes that hold the document's own text, which is what semantic search reads
+        const isDocumentText = (key) => /^(ocr-)?content(-\d+)?$/.test(key);
+
+        function renderValues(key, values) {
+            // Apply highlighting if search context exists
+            const shouldHighlight = searchString || searchConditions.length > 0;
+            return values.map(v => shouldHighlight ? highlightValue(v, key) : escapeHtml(v))
+                .join(shouldPreserveWhitespace(key) ? '\n\n' : ', ');
+        }
+
+        /** Scroll each long text to the matched chunk, or else to its first highlight. */
+        function scrollToHighlights() {
+            const contentFields = $('attributesList').querySelectorAll('.detail-value.preserve-whitespace');
+            contentFields.forEach(field => {
+                const firstMark = field.querySelector('mark[data-matched-chunk]') || field.querySelector('mark');
+                if (firstMark) {
+                    // Get accurate positions using getBoundingClientRect
+                    const fieldRect = field.getBoundingClientRect();
+                    const markRect = firstMark.getBoundingClientRect();
+
+                    // Calculate the position of the mark relative to the field's current scroll position
+                    const markRelativeTop = markRect.top - fieldRect.top + field.scrollTop;
+
+                    // Scroll to show mark near top with some context (20px padding)
+                    const targetScroll = Math.max(0, markRelativeTop - 20);
+                    field.scrollTop = targetScroll;
+                }
+            });
         }
 
         function renderAttributes(attributes) {
@@ -298,6 +391,7 @@
                 }
                 grouped[attr.key].push(attr.value);
             });
+            shownAttributes = grouped;
 
             // Check if a preview is available by attempting to fetch it
             if (currentItem && dataSourceName && dataSourceType) {
@@ -338,9 +432,6 @@
                 ).join(' ');
             };
 
-            // Keys containing "content" should preserve whitespace (long-form text)
-            const shouldPreserveWhitespace = (key) => key.toLowerCase().includes('content');
-
             // facecount drives the face thumbnails: the UI iterates 0..N-1 and asks for one crop
             // per index. The caption comes from the item's own faces list - the (faceIndex, label)
             // pairing the item query returns - so a name always belongs to the face above it. The
@@ -372,10 +463,7 @@
             }
 
             $('attributesList').innerHTML = orderedEntries.map(([key, values]) => {
-                const isPreserveWhitespace = shouldPreserveWhitespace(key);
-                const valueClass = isPreserveWhitespace ? 'detail-value preserve-whitespace' : 'detail-value';
-                // Apply highlighting if search context exists
-                const shouldHighlight = searchString || searchConditions.length > 0;
+                const valueClass = shouldPreserveWhitespace(key) ? 'detail-value preserve-whitespace' : 'detail-value';
 
                 // Special rendering for detected faces: one cutout per face index
                 if (isFaceCountKey(key)) {
@@ -414,12 +502,9 @@
                     `;
                 }
 
-                const valueContent = isPreserveWhitespace
-                    ? values.map(v => shouldHighlight ? highlightValue(v, key) : escapeHtml(v)).join('\n\n')
-                    : values.map(v => shouldHighlight ? highlightValue(v, key) : escapeHtml(v)).join(', ');
                 return `
                 <div class="detail-label">${escapeHtml(formatKey(key))}</div>
-                <div class="${valueClass}">${valueContent}</div>
+                <div class="${valueClass}" data-key="${escapeHtml(key)}">${renderValues(key, values)}</div>
             `;
             }).join('');
 
@@ -463,24 +548,7 @@
             // Auto-scroll content fields to first highlight
             if (searchString || searchConditions.length > 0) {
                 // Use setTimeout to ensure DOM is updated
-                setTimeout(() => {
-                    const contentFields = $('attributesList').querySelectorAll('.detail-value.preserve-whitespace');
-                    contentFields.forEach(field => {
-                        const firstMark = field.querySelector('mark');
-                        if (firstMark) {
-                            // Get accurate positions using getBoundingClientRect
-                            const fieldRect = field.getBoundingClientRect();
-                            const markRect = firstMark.getBoundingClientRect();
-
-                            // Calculate the position of the mark relative to the field's current scroll position
-                            const markRelativeTop = markRect.top - fieldRect.top + field.scrollTop;
-
-                            // Scroll to show mark near top with some context (20px padding)
-                            const targetScroll = Math.max(0, markRelativeTop - 20);
-                            field.scrollTop = targetScroll;
-                        }
-                    });
-                }, 0);
+                setTimeout(scrollToHighlights, 0);
             }
         }
 

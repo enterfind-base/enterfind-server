@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import enterfind.server.model.AiSettingName;
 import enterfind.server.model.DataSourceInterface;
 import enterfind.server.model.UserSettingName;
+import enterfind.server.scan.treatment.EmbeddingsTreatmentHandler;
 import enterfind.server.scan.treatment.FaceRecognitionTreatmentHandler;
 import enterfind.server.scan.treatment.TreatmentUtils;
 import enterfind.server.security.ConfigEncryptor;
@@ -26,6 +27,9 @@ import jakarta.annotation.PostConstruct;
 @Component
 public class Schema {
 
+        /** See {@link #createItemAttributeStatistics()}. */
+        static final String ITEM_ATTRIBUTE_STATISTICS = "stat_item_treatment_results_key_value";
+
         private static final Logger logger = LoggerFactory.getLogger(Schema.class);
 
         private volatile boolean schemaUpdateInProgress = true;
@@ -34,6 +38,16 @@ public class Schema {
         private final DataSourceDao dataSourceDao;
         private final TreatmentDao treatmentDao;
         private final ConfigEncryptor configEncryptor;
+
+        /**
+         * Runs on every start. Not {@code NOT IN}: once the ids don't fit into work_mem (somewhere between
+         * 150,000 and 300,000 items at PostgreSQL's default), it compares every preview with every item, exceeds
+         * the query timeout, and Enterfind can't start.
+         */
+        static final String DELETE_ORPHANED_PREVIEWS = """
+                        DELETE FROM ITEM_PREVIEWS p
+                        WHERE NOT EXISTS (SELECT 1 FROM ITEMS i WHERE i.id = p.item_id)
+                        """;
 
         public Schema(DBAccess dbAccess, DataSourceDao dataSourceDao, TreatmentDao treatmentDao,
                         ConfigEncryptor configEncryptor) {
@@ -312,6 +326,13 @@ public class Schema {
                                 """;
                 dbAccess.executeAdmin(createTableSql);
 
+                // Added after the first release. The defaults say what older queries meant.
+                dbAccess.executeAdmin("""
+                                ALTER TABLE SAVED_QUERIES
+                                ADD COLUMN IF NOT EXISTS search_mode VARCHAR(16) NOT NULL DEFAULT 'KEYWORD',
+                                ADD COLUMN IF NOT EXISTS sort_by VARCHAR(16) NOT NULL DEFAULT 'MODIFIED'
+                                """);
+
                 String createUserIdIndexSql = """
                                 CREATE INDEX IF NOT EXISTS idx_saved_queries_user_id
                                 ON SAVED_QUERIES (user_id)
@@ -506,6 +527,55 @@ public class Schema {
                 dbAccess.executeAdmin(createTableSql);
         }
 
+        /**
+         * CHUNK_EMBEDDINGS holds the EMBEDDINGS treatment's vectors. The reasoning behind its shape is
+         * on {@link ChunkEmbeddingDao}.
+         *
+         * <p>Deliberately not part of {@link #createSchema()}: the {@code halfvec} type exists only where
+         * pgvector is switched on, and Enterfind must start without it.
+         * {@link enterfind.server.service.SemanticSearchStatusService} calls this once pgvector works.
+         *
+         * <p>A table without its {@code embedding} column is replaced: that is what
+         * {@code DROP EXTENSION vector CASCADE} leaves behind, and its vectors are already gone.
+         *
+         * <p>When the table had to be created, EMBEDDINGS rows marked DONE have lost their vectors, so
+         * they are queued again. Must run in a transaction: a crash between the two steps would leave
+         * documents that look ready and are never found. Hence {@code execute} rather than
+         * {@code executeAdmin}, which uses a connection of its own.
+         *
+         * @return true if the table was created, false if it was already there
+         */
+        public boolean createChunkEmbeddingsTable() {
+                if (columnExists("chunk_embeddings", "embedding")) {
+                        return false;
+                }
+                dbAccess.execute("DROP TABLE IF EXISTS CHUNK_EMBEDDINGS");
+                dbAccess.execute("""
+                                CREATE TABLE CHUNK_EMBEDDINGS (
+                                    item_treatment_id VARCHAR(16) NOT NULL REFERENCES ITEM_TREATMENTS(id) ON DELETE CASCADE,
+                                    chunk_index INTEGER NOT NULL,
+                                    start_offset INTEGER NOT NULL,
+                                    end_offset INTEGER NOT NULL,
+                                    model_identity VARCHAR(128) NOT NULL,
+                                    embedding halfvec NOT NULL,
+                                    PRIMARY KEY (item_treatment_id, chunk_index)
+                                ) WITH (toast_tuple_target = 8160)
+                                """);
+                List<String> done = dbAccess.queryForList("""
+                                SELECT it.id FROM ITEM_TREATMENTS it
+                                JOIN DATASOURCE_TREATMENTS dt ON it.datasource_treatment_id = dt.id
+                                WHERE dt.treatment = 'EMBEDDINGS' AND it.status = 'DONE'
+                                ORDER BY it.id
+                                """, String.class);
+                int requeued = dbAccess.updateInBatches(done, """
+                                UPDATE ITEM_TREATMENTS
+                                SET status = 'UPDATED', date_modified = CURRENT_TIMESTAMP, version = version + 1
+                                WHERE status = 'DONE' AND id = ANY(?)
+                                """);
+                logger.info("Created CHUNK_EMBEDDINGS; {} document(s) queued to be embedded again", requeued);
+                return true;
+        }
+
         void createSettings() {
                 // Set default for ConcurrentTreatmentProcessors if not present
                 int cpuCount = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
@@ -524,6 +594,11 @@ public class Schema {
                 // floor on purpose: detect generously, identify conservatively.
                 setDefaultUserSetting(UserSettingName.FACE_RECOGNITION_MIN_CONFIDENCE.name(),
                         Float.toString(FaceRecognitionTreatmentHandler.DEFAULT_MIN_CONFIDENCE));
+                // Set default for ConcurrentEmbeddingHandlers if not present
+                setDefaultUserSetting(UserSettingName.CONCURRENT_EMBEDDING_HANDLERS.name(), "1");
+                // Set default for EmbeddingMaxChunksPerDocument if not present
+                setDefaultUserSetting(UserSettingName.EMBEDDING_MAX_CHUNKS_PER_DOCUMENT.name(),
+                                Integer.toString(EmbeddingsTreatmentHandler.DEFAULT_MAX_CHUNKS));
                 // Set default for TreatmentMaxFailureCount if not present
                 setDefaultUserSetting(UserSettingName.TREATMENT_MAX_FAILURE_COUNT.name(), "4");
                 // Set default session duration (24 hours in minutes)
@@ -769,11 +844,12 @@ public class Schema {
                 }
         }
 
+        /** In batches that are committed one by one; the next start continues after an interruption. */
         void removeInapplicableItemTreatments() {
                 // OCR applies to images and PDFs only
-                int ocrDeleted = dbAccess.update("""
-                                DELETE FROM item_treatments
-                                USING datasource_treatments, items
+                int ocrDeleted = deleteItemTreatments("""
+                                SELECT item_treatments.id
+                                FROM item_treatments, datasource_treatments, items
                                 WHERE item_treatments.datasource_treatment_id = datasource_treatments.id
                                   AND item_treatments.item_id = items.id
                                   AND datasource_treatments.treatment = 'OCR'
@@ -783,9 +859,9 @@ public class Schema {
                 // OBJECT_DETECTION, FACE_RECOGNITION and FACE_DETECTION apply to images only.
                 // FACE_RECOGNITION is kept in the list so any row left over from before FACE_RECOGNITION change is
                 // still cleaned up; the treatment itself no longer exists.
-                int imageOnlyDeleted = dbAccess.update("""
-                                DELETE FROM item_treatments
-                                USING datasource_treatments, items
+                int imageOnlyDeleted = deleteItemTreatments("""
+                                SELECT item_treatments.id
+                                FROM item_treatments, datasource_treatments, items
                                 WHERE item_treatments.datasource_treatment_id = datasource_treatments.id
                                   AND item_treatments.item_id = items.id
                                   AND datasource_treatments.treatment IN ('OBJECT_DETECTION', 'FACE_RECOGNITION', 'FACE_DETECTION')
@@ -797,6 +873,11 @@ public class Schema {
                         logger.info("Removed {} inapplicable item treatment(s): {} OCR, {} image-only treatments",
                                         total, ocrDeleted, imageOnlyDeleted);
                 }
+        }
+
+        private int deleteItemTreatments(String selectIds) {
+                return dbAccess.updateInBatches(dbAccess.queryForList(selectIds, String.class),
+                                "DELETE FROM ITEM_TREATMENTS WHERE id = ANY(?)");
         }
 
         private void resetStuckDataSources() {
@@ -1108,7 +1189,30 @@ public class Schema {
                                 """;
                 dbAccess.executeAdmin(createMetadataTrgmIndexSql);
 
+                createItemAttributeStatistics();
                 createItemTreatmentResultsContentTable();
+        }
+
+        /**
+         * Tells PostgreSQL that {@code key} and {@code value} go together. Without it, it takes them for
+         * unrelated and expects far too few items with, for example, a common {@code datasourcename}. A
+         * semantic search with such a filter then looks up the chunks of one document after another, which
+         * took 4 times as long as reading them all with parallel workers.
+         *
+         * <p>The statistics are empty until the table is analyzed, so that is done here: once after creating
+         * them, and once after restoring a dump, which has their definition but not their contents.
+         */
+        private void createItemAttributeStatistics() {
+                dbAccess.executeAdmin("CREATE STATISTICS IF NOT EXISTS " + ITEM_ATTRIBUTE_STATISTICS
+                                + " (mcv, dependencies) ON key, value FROM ITEM_TREATMENT_RESULTS");
+                Integer filled = dbAccess.queryForObject("""
+                                SELECT count(*) FROM pg_stats_ext
+                                WHERE statistics_schemaname = current_schema() AND statistics_name = ?
+                                  AND most_common_freqs IS NOT NULL
+                                """, Integer.class, ITEM_ATTRIBUTE_STATISTICS);
+                if (filled == null || filled == 0) {
+                        dbAccess.executeAdmin("ANALYZE ITEM_TREATMENT_RESULTS");
+                }
         }
 
         private void createItemTreatmentResultsContentTable() {
@@ -1194,7 +1298,7 @@ public class Schema {
                 dbAccess.executeAdmin(createStatusIndexSql);
 
                 // Clean up orphaned previews and add cascade delete FK
-                dbAccess.update("DELETE FROM ITEM_PREVIEWS WHERE item_id NOT IN (SELECT id FROM ITEMS)");
+                dbAccess.update(DELETE_ORPHANED_PREVIEWS);
                 try {
                         dbAccess.executeAdmin("""
                                 ALTER TABLE ITEM_PREVIEWS

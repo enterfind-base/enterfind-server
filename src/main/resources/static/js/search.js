@@ -3,7 +3,7 @@
  */
 
 import { $, escapeHtml, formatDate, buildDownloadUrl, buildPreviewUrl, showAlert, showConfirm } from './util.js';
-import { searchItems, getAvailableItemAttributeKeys, getFacets, getAiProvider, interpretSearchQuery, getSavedQueries, createSavedQuery, deleteSavedQuery, getStandardFields } from './api.js';
+import { searchItems, getAvailableItemAttributeKeys, getFacets, isAiConfigured, interpretSearchQuery, getSavedQueries, createSavedQuery, deleteSavedQuery, getStandardFields, getSemanticSearchStatus, getPendingDocuments } from './api.js';
 import { isLoggedIn } from './auth.js';
 
 // Field name constants for functional logic (filtering, path clicking)
@@ -22,6 +22,9 @@ const state = {
     availableKeys: [], // Available keys for condition field dropdown and facet dropdown
     standardFields: [], // Standard fields in priority order from server
     sortDirection: 'DESC', // Default to newest first
+    searchMode: 'KEYWORD', // Or 'SEMANTIC'
+    sortBy: 'RELEVANCE', // Or 'MODIFIED'; used by semantic search only
+    searchNumber: 0, // Which search is current, so that a slow older one can't overwrite its results
     showPreviews: false, // Show preview thumbnails
     tomSelectInstance: null, // Tom Select instance for facet dropdown
     conditionFieldTomSelect: null, // Tom Select instance for condition field dropdown
@@ -35,7 +38,91 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadStandardFields();
     loadFromUrl();
     initAiAssist();
+    initSemanticSearch();
 });
+
+// ================= Search mode =================
+
+const KEYWORD_PLACEHOLDER = $('searchInput').placeholder;
+const SEMANTIC_PLACEHOLDER = 'Describe what you are looking for, such as: overnight stay in Hamburg';
+
+function isSemantic() {
+    return state.searchMode === 'SEMANTIC';
+}
+
+/** A semantic search has nothing to compare documents with until there is a search string. */
+function isWaitingForDescription() {
+    return isSemantic() && !state.searchString;
+}
+
+/** The arguments that make a search semantic. Without them it is a keyword search. */
+function modeArguments() {
+    return isSemantic() ? { searchMode: 'SEMANTIC' } : {};
+}
+
+/** Offer the Semantic checkbox once semantic search can be used. */
+async function initSemanticSearch() {
+    try {
+        const { status } = await getSemanticSearchStatus();
+        if (status === 'READY') {
+            $('semanticSearchOption').style.display = 'flex';
+        }
+    } catch (e) {
+        console.log('Semantic search not available:', e);
+    }
+}
+
+/** Change the mode and everything on the page that depends on it, without searching. */
+function setSearchMode(mode, sortBy = 'RELEVANCE') {
+    state.searchMode = mode;
+    state.sortBy = sortBy;
+    $('semanticSearch').checked = isSemantic();
+    if (isSemantic()) {
+        // From a link or a saved query it can be semantic before it is known to be ready. If it isn't,
+        // the search says why, and this is the way back.
+        $('semanticSearchOption').style.display = 'flex';
+    }
+    $('searchInput').placeholder = isSemantic() ? SEMANTIC_PLACEHOLDER : KEYWORD_PLACEHOLDER;
+    renderSortControl();
+    updateQuotesHint();
+}
+
+/** Quotes ask for an exact phrase in a keyword search only. */
+function updateQuotesHint() {
+    const hasPhrase = /["\u201C\u201D\u201E][^"\u201C\u201D\u201E]+["\u201C\u201D]/.test($('searchInput').value);
+    $('quotesHint').textContent = isSemantic() && hasPhrase
+        ? "Quotes don't search for an exact phrase here. For that, clear Semantic." : '';
+}
+
+function renderSortControl() {
+    const select = $('sortDirection');
+    const relevance = select.querySelector('option[value="RELEVANCE"]');
+    if (isSemantic() && !relevance) {
+        select.insertAdjacentHTML('afterbegin', '<option value="RELEVANCE">Relevance</option>');
+    } else if (!isSemantic() && relevance) {
+        relevance.remove();
+    }
+    $('sortLabel').textContent = isSemantic() ? 'Sort by:' : 'Sort by modified:';
+    select.value = isSemantic() && state.sortBy === 'RELEVANCE' ? 'RELEVANCE' : state.sortDirection;
+}
+
+function closestDocuments(count) {
+    return `${count.toLocaleString()} closest document${count !== 1 ? 's' : ''}`;
+}
+
+/** What the search doesn't cover yet. Never holds up the results. */
+async function loadPendingNote(searchNumber) {
+    const pending = await getPendingDocuments(state.searchMode);
+    if (searchNumber !== state.searchNumber || pending === 0) return;
+    const one = pending === 1;
+    const documents = one ? '1 document is' : `${pending.toLocaleString()} documents are`;
+    // A keyword search can find a document by its name before its text is known
+    const missing = isSemantic()
+        ? `${one ? "isn't" : "aren't"} included yet`
+        : `may not be found by ${one ? 'its' : 'their'} text yet`;
+    $('pendingNote').textContent = `${documents} still being processed and ${missing}.`;
+    $('pendingNote').style.display = 'block';
+}
 
 /**
  * Load standard fields from the server
@@ -180,9 +267,20 @@ function attachEventListeners() {
     
     // Sort direction
     $('sortDirection').addEventListener('change', (e) => {
-        state.sortDirection = e.target.value;
+        if (e.target.value === 'RELEVANCE') {
+            state.sortBy = 'RELEVANCE';
+        } else {
+            state.sortBy = 'MODIFIED';
+            state.sortDirection = e.target.value;
+        }
         state.currentPage = 0; // Reset to first page when changing sort
         executeSearch();
+    });
+
+    // Search mode
+    $('semanticSearch').addEventListener('change', (e) => {
+        setSearchMode(e.target.checked ? 'SEMANTIC' : 'KEYWORD');
+        performSearch();
     });
 }
 
@@ -228,6 +326,10 @@ async function loadFromUrl() {
         $('sortDirection').value = state.sortDirection;
     }
 
+    if (params.get('mode') === 'semantic') {
+        setSearchMode('SEMANTIC', params.has('sort') ? 'MODIFIED' : 'RELEVANCE');
+    }
+
     if (params.has('facet')) {
         // Selected facet is applied to the dropdown by renderFacetDropdown()
         // once the available keys load (it preserves state.selectedFacet).
@@ -258,7 +360,12 @@ function updateUrl() {
         params.set('page', state.currentPage.toString());
     }
 
-    if (state.sortDirection && state.sortDirection !== 'DESC') {
+    if (isSemantic()) {
+        params.set('mode', 'semantic');
+        if (state.sortBy === 'MODIFIED') {
+            params.set('sort', state.sortDirection);
+        }
+    } else if (state.sortDirection && state.sortDirection !== 'DESC') {
         params.set('sort', state.sortDirection);
     }
 
@@ -294,6 +401,7 @@ function clearSearch() {
  * Update visibility of clear button based on input content
  */
 function updateClearButtonVisibility() {
+    updateQuotesHint();
     const hasContent = $('searchInput').value.length > 0;
     $('clearSearchBtn').style.display = hasContent ? 'inline-flex' : 'none';
 }
@@ -302,14 +410,17 @@ function updateClearButtonVisibility() {
  * Execute the search items API call and update UI
  * @private
  */
-async function executeSearchApiCall(allConditions) {
+async function executeSearchApiCall(allConditions, searchNumber) {
     const result = await searchItems({
         searchString: state.searchString || null,
         searchConditions: allConditions,
         skip: state.currentPage * state.pageSize,
         howmany: state.pageSize,
-        sortDirection: state.sortDirection
+        sortDirection: state.sortDirection,
+        ...modeArguments(),
+        ...(isSemantic() ? { sortBy: state.sortBy } : {})
     });
+    if (searchNumber !== state.searchNumber) return;
 
     state.totalHits = result.totalHits;
 
@@ -323,8 +434,21 @@ async function executeSearchApiCall(allConditions) {
  * Execute the search API call
  */
 async function executeSearch() {
+    const searchNumber = ++state.searchNumber;
+
     // Clear existing results immediately
     clearResults();
+    showLoading(false);
+
+    if (isWaitingForDescription()) {
+        state.totalHits = 0;
+        renderResults([]);
+        updatePagination();
+        updateUrl();
+        loadFacetValues();
+        loadItemAttributeKeys();
+        return;
+    }
 
     // Setup loading indicator with 500ms delay
     let loadingTimeout;
@@ -337,23 +461,28 @@ async function executeSearch() {
 
     try {
         // Execute search first (user's primary action) - don't wait for secondary data
-        const searchPromise = executeSearchApiCall(state.conditions);
+        const searchPromise = executeSearchApiCall(state.conditions, searchNumber);
         
         // Start loading facet values and attribute keys in background (don't block search results)
         // These update dropdowns but shouldn't delay showing search results
         loadFacetValues().catch(err => console.error('Failed to load facet values:', err));
         loadItemAttributeKeys().catch(err => console.error('Failed to load attribute keys:', err));
+        if (state.searchString || state.conditions.length > 0) {
+            loadPendingNote(searchNumber).catch(err => console.error('Failed to count pending documents:', err));
+        }
         
         // Wait only for the search results
         await searchPromise;
 
     } catch (error) {
-        showError('Search failed: ' + error.message);
+        if (searchNumber === state.searchNumber) {
+            showError('Search failed: ' + error.message);
+        }
     } finally {
         // Clear the timeout if it hasn't fired yet
         clearTimeout(loadingTimeout);
-        // Only hide loading if it was shown
-        if (loadingShown) {
+        // Only hide loading if it was shown, and not that of a newer search
+        if (loadingShown && searchNumber === state.searchNumber) {
             showLoading(false);
         }
     }
@@ -490,7 +619,31 @@ function renderDataSourceFilters() {
  */
 function renderResults(items) {
     if (!items || items.length === 0) {
-        if (state.searchString || state.conditions.length > 0) {
+        if (isWaitingForDescription()) {
+            $('resultsList').innerHTML = `
+                <div class="empty-state">
+                    <div class="empty-state-icon">🔍</div>
+                    <div class="empty-state-title">Describe What You're Looking For</div>
+                    <p>Semantic search finds documents by what they mean. Type a phrase or a question.</p>
+                </div>
+            `;
+        } else if (isSemantic() && state.conditions.length === 0) {
+            $('resultsList').innerHTML = `
+                <div class="empty-state">
+                    <div class="empty-state-icon">📭</div>
+                    <div class="empty-state-title">No Documents To Compare</div>
+                    <p>No documents are ready for semantic search. Add the Embeddings treatment to a data source, then scan it.</p>
+                </div>
+            `;
+        } else if (isSemantic()) {
+            $('resultsList').innerHTML = `
+                <div class="empty-state">
+                    <div class="empty-state-icon">📭</div>
+                    <div class="empty-state-title">No Documents To Compare</div>
+                    <p>None of the documents ready for semantic search match your conditions.</p>
+                </div>
+            `;
+        } else if (state.searchString || state.conditions.length > 0) {
             $('resultsList').innerHTML = `
                 <div class="empty-state">
                     <div class="empty-state-icon">📭</div>
@@ -507,11 +660,17 @@ function renderResults(items) {
                 </div>
             `;
         }
-        $('resultsCount').textContent = 'No results';
+        $('resultsCount').textContent = isWaitingForDescription() ? '' : 'No results';
         return;
     }
     
-    $('resultsCount').textContent = `${state.totalHits.toLocaleString()} result${state.totalHits !== 1 ? 's' : ''} found`;
+    $('resultsCount').textContent = isSemantic()
+        ? closestDocuments(state.totalHits)
+        : `${state.totalHits.toLocaleString()} result${state.totalHits !== 1 ? 's' : ''} found`;
+    if (isSemantic()) {
+        $('facetScope').textContent = `Among the ${closestDocuments(state.totalHits)}`;
+        $('facetScope').style.display = 'block';
+    }
     
     if (state.showPreviews) {
         // Preview mode: show cards in grid layout
@@ -528,6 +687,7 @@ function renderResults(items) {
                             <div class="result-card-content">
                                 <div class="result-card-title">${item.dataSourceName ? `<a class="result-card-download" href="${buildDownloadUrl(item.dataSourceType, item.dataSourceName, item.folder || '', item.name)}" onclick="event.stopPropagation()" title="Download">↓</a>` : ''}${escapeHtml(item.name)}</div>
                                 <div class="result-card-folder">${renderClickablePath(item.folder)}</div>
+                                ${renderMatchedChunk(item)}
                             </div>
                         </div>
                     `;
@@ -537,16 +697,24 @@ function renderResults(items) {
     } else {
         // Normal mode: list view
         $('resultsList').innerHTML = items.map(item => `
-            <div class="result-item" onclick="openItem('${encodeForInlineOnclick(item.name)}', '${encodeForInlineOnclick(item.folder || '')}', '${encodeForInlineOnclick(item.dataSourceName)}', '${encodeForInlineOnclick(item.dataSourceType)}')">
+            <div class="result-item${isSemantic() ? ' result-item-semantic' : ''}" onclick="openItem('${encodeForInlineOnclick(item.name)}', '${encodeForInlineOnclick(item.folder || '')}', '${encodeForInlineOnclick(item.dataSourceName)}', '${encodeForInlineOnclick(item.dataSourceType)}')">
                 <div class="result-title">${escapeHtml(item.name)} ${item.dataSourceName ? `<a class="download-arrow" href="${buildDownloadUrl(item.dataSourceType, item.dataSourceName, item.folder || '', item.name)}" onclick="event.stopPropagation()" title="Download">↓</a>` : ''}</div>
                 <div class="result-folder">${renderClickablePath(item.folder)}</div>
                 <div class="result-meta">
                     <span>Created: ${formatDate(item.dateCreated)}</span>
                     <span>Modified: ${formatDate(item.dateModified)}</span>
+                    ${typeof item.score === 'number' ? `<span title="Compare within these results only">Score: ${item.score.toFixed(2)}</span>` : ''}
                 </div>
+                ${renderMatchedChunk(item)}
             </div>
         `).join('');
     }
+}
+
+/** The part of the document closest to the query. A click shows all of it, or the first lines again. */
+function renderMatchedChunk(item) {
+    if (!item.matchedChunk) return '';
+    return `<div class="matched-chunk" title="The best-matching part of the document. Click to show more or less." onclick="event.stopPropagation(); this.classList.toggle('expanded')">${escapeHtml(item.matchedChunk.replace(/\s+/g, ' ').trim())}</div>`;
 }
 
 function encodeForInlineOnclick(value) {
@@ -662,6 +830,14 @@ async function loadFacetValues({ focusFilter = false } = {}) {
         return;
     }
     
+    if (isWaitingForDescription()) {
+        state.facetValues = [];
+        facetValuesDiv.innerHTML = '<p class="empty-state">Search first to see values</p>';
+        return;
+    }
+
+    const searchNumber = state.searchNumber;
+
     // Show loading indicator
     facetValuesDiv.innerHTML = '<p class="empty-state">Loading...</p>';
     
@@ -669,14 +845,17 @@ async function loadFacetValues({ focusFilter = false } = {}) {
         // Call the new getFacets API for this specific key
         const facetValues = await getFacets(state.selectedFacet, {
             searchConditions: state.conditions,
-            searchString: state.searchString || null
+            searchString: state.searchString || null,
+            ...modeArguments()
         });
+        if (searchNumber !== state.searchNumber) return;
         
         state.facetValues = facetValues || [];
         renderFacetValues(focusFilter);
         
     } catch (error) {
         console.error('Failed to load facet values:', error);
+        if (searchNumber !== state.searchNumber) return;
         facetValuesDiv.innerHTML = '<p class="empty-state">Failed to load values</p>';
     }
 }
@@ -749,17 +928,23 @@ function renderFacetValues(focusFilter = false) {
  * Load available item attribute keys and populate the condition field dropdown and facet dropdown
  */
 async function loadItemAttributeKeys() {
+    const searchNumber = state.searchNumber;
     try {
-        // Use the new API that filters keys based on current search conditions
+        // Use the new API that filters keys based on current search conditions.
+        // Before there is a description, conditions can be added already, so offer all keys.
         const keys = await getAvailableItemAttributeKeys({
             searchConditions: state.conditions,
-            searchString: state.searchString || null
+            searchString: state.searchString || null,
+            ...(isWaitingForDescription() ? {} : modeArguments())
         });
+        if (searchNumber !== state.searchNumber) return;
+        $('facetKeysError').style.display = 'none';
         state.availableKeys = keys;
         renderConditionFieldDropdown();
         renderFacetDropdown();
     } catch (error) {
         console.error('Failed to load treatment result keys:', error);
+        if (searchNumber !== state.searchNumber) return;
         state.availableKeys = [FIELD_NAME, FIELD_PATH];
         renderConditionFieldDropdown();
         renderFacetDropdown();
@@ -855,6 +1040,9 @@ function openItem(name, folder, dsName, dsType) {
     if (state.selectedFacet && state.selectedFacet !== FIELD_PATH) {
         params.set('facet', state.selectedFacet);
     }
+    if (isSemantic()) {
+        params.set('mode', 'semantic');
+    }
 
     window.location.href = `item.html?${params}`;
 }
@@ -865,6 +1053,8 @@ function openItem(name, folder, dsName, dsType) {
 function clearResults() {
     $('resultsList').innerHTML = '';
     $('resultsCount').textContent = '';
+    $('facetScope').style.display = 'none';
+    $('pendingNote').style.display = 'none';
 }
 
 /**
@@ -923,8 +1113,7 @@ window.addFacetCondition = addFacetCondition;
  */
 async function initAiAssist() {
     try {
-        const provider = await getAiProvider();
-        if (provider && provider !== 'NONE') {
+        if (await isAiConfigured()) {
             $('aiAssistBtn').style.display = 'inline-block';
             attachAiEventListeners();
         }
@@ -1013,6 +1202,9 @@ function applyAiResult(result) {
     
     // Clear existing conditions
     state.conditions = [];
+
+    // What the AI returns are keywords and conditions
+    setSearchMode('KEYWORD');
     
     // Apply search string
     if (result.searchString) {
@@ -1092,7 +1284,7 @@ function renderSavedQueries(queries) {
                     </div>
                 </div>
                 <div class="saved-query-details">
-                    <small>${escapeHtml(conditionsText)}</small>
+                    <small>${query.searchMode === 'SEMANTIC' ? 'Semantic search. ' : ''}${escapeHtml(conditionsText)}</small>
                     <small class="saved-query-date">Saved on ${dateStr}</small>
                 </div>
             </div>
@@ -1158,6 +1350,7 @@ window.applySavedQuery = async function(queryId) {
             state.sortDirection = query.sortDirection;
             $('sortDirection').value = query.sortDirection;
         }
+        setSearchMode(query.searchMode, query.sortBy);
         
         updateClearButtonVisibility();
         renderConditions();
@@ -1227,10 +1420,16 @@ async function confirmSaveQuery() {
             return;
         }
         
+        if (isWaitingForDescription()) {
+            showAlert('A semantic search needs a search string. Enter one first.');
+            return;
+        }
+
         await createSavedQuery(
             state.searchString || null,
             state.conditions || [],
-            state.sortDirection || 'DESC'
+            state.sortDirection || 'DESC',
+            isSemantic() ? { searchMode: 'SEMANTIC', sortBy: state.sortBy } : {}
         );
         
         // Refresh the saved queries list if modal is open

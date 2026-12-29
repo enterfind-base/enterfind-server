@@ -176,11 +176,7 @@ public class FaceDetectionTreatmentHandler implements TreatmentHandler {
                     logger.info("Loading face detection model (YuNet ONNX)...");
                     Path modelDir = TreatmentUtils.ensureModelCachedByHash(
                             DETECTION_MODEL_URL, DETECTION_MODEL_SHA256);
-                    Criteria.Builder builder = Criteria.builder()
-                            .setTypes(Image.class, List.class)
-                            .optModelPath(modelDir)
-                            .optModelName(TreatmentUtils.HASH_CACHED_MODEL_NAME)
-                            .optEngine("OnnxRuntime");
+                    Criteria.Builder builder = OnnxModels.criteria(Image.class, List.class, modelDir);
                     builder.optTranslator(translator);
                     detectionModel = ModelZoo.loadModel(builder.build());
                     logger.info("Face detection model loaded successfully");
@@ -191,6 +187,11 @@ public class FaceDetectionTreatmentHandler implements TreatmentHandler {
             detectionModelLastAccess = System.currentTimeMillis();
         }
         return detectionModel;
+    }
+
+    @Override
+    public int maxAtOnce() {
+        return semaphore.getPermits();
     }
 
     @Override
