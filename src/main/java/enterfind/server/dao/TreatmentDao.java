@@ -5,10 +5,15 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,7 +21,9 @@ import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.RowMapper;
 import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -35,6 +42,8 @@ import enterfind.server.model.ItemTreatmentStatus;
 import enterfind.server.model.ItemTreatmentWithDetails;
 import enterfind.server.model.UserSettingName;
 import enterfind.server.scan.Item;
+import enterfind.server.scan.TreatmentDependency;
+import enterfind.server.scan.TreatmentDependency.WaitFor;
 import enterfind.server.scan.TreatmentOutput;
 import enterfind.server.scan.TreatmentResult;
 import enterfind.server.scan.Treatments;
@@ -54,19 +63,33 @@ public class TreatmentDao {
      */
     private static final int MAX_METADATA_VALUE_SIZE = 10000;
 
+    /** Appended to the claim query; see {@link TreatmentDependency}. */
+    private static final String DEPENDENCY_CONDITIONS = dependencyConditions();
+
+    /** How many of those conditions take the failure ceiling as a parameter. */
+    private static final int PENDING_SOURCE_CONDITIONS = (int) Arrays.stream(Treatments.values())
+            .flatMap(treatment -> treatment.getDependency().stream())
+            .filter(dependency -> dependency.waitFor() == WaitFor.NOTHING_PENDING)
+            .count();
+
     private final DBAccess dbAccess;
     private final ObjectMapper objectMapper;
     private final FaceDao faceDao;
     private final FaceGroupDao faceGroupDao;
+    private final ChunkEmbeddingDao chunkEmbeddingDao;
     private final UserSettingsDao userSettingsDao;
+    private final TransactionTemplate transaction;
 
     public TreatmentDao(DBAccess dbAccess, ObjectMapper objectMapper, FaceDao faceDao,
-            FaceGroupDao faceGroupDao, UserSettingsDao userSettingsDao) {
+            FaceGroupDao faceGroupDao, ChunkEmbeddingDao chunkEmbeddingDao, UserSettingsDao userSettingsDao,
+            PlatformTransactionManager transactionManager) {
         this.dbAccess = dbAccess;
         this.objectMapper = objectMapper;
         this.faceDao = faceDao;
         this.faceGroupDao = faceGroupDao;
+        this.chunkEmbeddingDao = chunkEmbeddingDao;
         this.userSettingsDao = userSettingsDao;
+        this.transaction = new TransactionTemplate(transactionManager);
     }
 
     /**
@@ -107,17 +130,14 @@ public class TreatmentDao {
      * Add a treatment to a datasource
      */
     public DataSourceTreatment addTreatment(String dataSourceId, Treatments treatment, JsonNode config) {
-        // FACE_RECOGNITION consumes FACE_DETECTION's output, so enabling it enables detection too.
-        // Auto-enabling (rather than guarding) closes the "recognition on, detection off" stall: with
-        // no detection rows the ordering EXISTS would never become true and recognition rows would
-        // sit in NEW forever with no error. loadTreatments() re-renders after the toggle, so the
-        // companion checkbox flips on its own. The readiness guard (a usable embedding model must
-        // exist) is enforced by the caller — only the operator can supply that, so it is a guard, not
-        // an auto-enable.
-        if (treatment == Treatments.FACE_RECOGNITION
-                && !treatmentExists(dataSourceId, Treatments.FACE_DETECTION)) {
-            addTreatment(dataSourceId, Treatments.FACE_DETECTION, null);
-        }
+        // Without any of its sources a dependent treatment would never have anything to work on, and its
+        // rows would stay NEW with no error. Whether it can run at all (a model, pgvector) is checked by
+        // the caller: only the operator can supply that, so it is a guard there, not an auto-enable here.
+        treatment.getDependency().map(TreatmentDependency::sources).ifPresent(sources -> {
+            if (sources.stream().noneMatch(source -> treatmentExists(dataSourceId, source))) {
+                addTreatment(dataSourceId, sources.getFirst(), null);
+            }
+        });
 
         String id = Utilities.generateHexId();
         LocalDateTime dateCreated = LocalDateTime.now();
@@ -139,25 +159,83 @@ public class TreatmentDao {
     }
 
     /**
-     * Remove a treatment from a datasource
+     * Remove a treatment from a datasource, with everything it produced. This is also how an operator stops a
+     * long run: unfinished rows go first. Until the last of them is gone, more are claimed, and their results
+     * discarded or deleted. Usually that is short, but rows waiting to be redone still have their old results.
+     *
+     * <p>Not atomic, and deliberately not {@code @Transactional}: that would make all batches one transaction,
+     * and processing would go on until the end of it. The treatment itself goes last, so after an interruption
+     * it is still listed and can be removed again; if it is kept instead, the next scan queues the items that
+     * have lost their row.
      */
     public boolean removeTreatment(String dataSourceId, Treatments treatment) {
         if (treatment == Treatments.NAME_AND_PATH) {
             throw new InvalidArgumentException("NAME_AND_PATH treatment is required and cannot be removed");
         }
 
-        // Mirror of the auto-enable: recognition cannot run without detection, so removing detection
-        // removes recognition too rather than stranding it. The removal confirm text warns the
-        // operator that recognition goes with it.
-        if (treatment == Treatments.FACE_DETECTION) {
-            removeTreatment(dataSourceId, Treatments.FACE_RECOGNITION);
+        // Mirror of the auto-enable: a dependent goes with its last source rather than being stranded.
+        // The removal confirm text warns the operator that it goes too. It goes first, so that stopping
+        // in between leaves a source without its dependent, which is an ordinary setup.
+        List<Treatments> remainingDependents = new ArrayList<>();
+        for (Treatments dependent : treatment.getDependents()) {
+            boolean anotherSourceRemains = dependent.getDependency().orElseThrow().sources().stream()
+                    .anyMatch(source -> source != treatment && treatmentExists(dataSourceId, source));
+            if (anotherSourceRemains) {
+                remainingDependents.add(dependent);
+            } else {
+                removeTreatment(dataSourceId, dependent);
+            }
         }
-        String sql = """
-            DELETE FROM DATASOURCE_TREATMENTS
-            WHERE datasource_id = ? AND treatment = ?
-            """;
-        int rowsAffected = dbAccess.update(sql, dataSourceId, treatment.name());
-        return rowsAffected > 0;
+
+        Optional<DataSourceTreatment> removed = getTreatment(dataSourceId, treatment);
+        if (removed.isEmpty()) {
+            return false;
+        }
+        String id = removed.get().getId();
+        deleteItemTreatments(id, remainingDependents);
+        return Boolean.TRUE.equals(transaction.execute(tx -> {
+            // Once more, for rows that a scan has added meanwhile.
+            deleteItemTreatments(id, remainingDependents);
+            return dbAccess.update("DELETE FROM DATASOURCE_TREATMENTS WHERE id = ?", id) > 0;
+        }));
+    }
+
+    /**
+     * Delete all rows of a treatment, and have {@code dependents} redo those items with what remains.
+     *
+     * <p>Both in one transaction for each batch. If the rows were gone but the dependents not told, their
+     * results would stay, made from input that no longer exists, and nothing would show it.
+     */
+    private void deleteItemTreatments(String dataSourceTreatmentId, List<Treatments> dependents) {
+        List<String> ids = dbAccess.queryForList("""
+                SELECT id FROM ITEM_TREATMENTS
+                WHERE datasource_treatment_id = ?
+                ORDER BY status = 'DONE', id
+                """, String.class, dataSourceTreatmentId);
+        DBAccess.forEachBatch(ids, batch -> transaction.executeWithoutResult(tx -> {
+            // The source's rows before the dependents', in the order in which a save locks them.
+            List<String> itemIds = dbAccess.queryWithPreparedStatement(connection -> {
+                var statement = connection.prepareStatement(
+                        "DELETE FROM ITEM_TREATMENTS WHERE id = ANY(?) RETURNING item_id");
+                statement.setArray(1, connection.createArrayOf("varchar", batch.toArray()));
+                return statement;
+            }, (rs, rowNum) -> rs.getString("item_id"));
+            for (Treatments dependent : dependents) {
+                runAgain(dependent, itemIds);
+            }
+        }));
+    }
+
+    /** Have these items go through {@code treatment} again. Rows still waiting to be processed stay as they are. */
+    private void runAgain(Treatments treatment, List<String> itemIds) {
+        dbAccess.updateInBatches(itemIds, """
+                UPDATE ITEM_TREATMENTS it
+                SET status = 'UPDATED', date_modified = ?, version = it.version + 1
+                FROM DATASOURCE_TREATMENTS dt
+                WHERE dt.id = it.datasource_treatment_id AND dt.treatment = ?
+                  AND it.status IN ('DONE', 'INPROGRESS')
+                  AND it.item_id = ANY(?)
+                """, Timestamp.valueOf(LocalDateTime.now()), treatment.name());
     }
 
     /**
@@ -348,18 +426,15 @@ public class TreatmentDao {
      * with full item details and treatment names, sorted by item id.
      * Limited to specified number of records and excludes last item if limit is
      * reached to avoid incomplete processing.
+     *
+     * @param unavailable treatments that can't run now, whose rows stay pending
      */
     public List<ItemTreatmentWithDetails> getItemTreatmentsReadyForProcessing(int limit, int maxFailureCount,
-            boolean embeddingModelReady) {
-        // FACE_RECOGNITION carries two extra claim conditions, folded into one guard so unclaimable
-        // rows never reach LIMIT (the processor claims one row at a time, ordered by item id, and
-        // would otherwise re-select and re-skip the same row forever):
-        //   - Readiness: an instance-global embedding model must be usable. mode lives in
-        //     SYSTEM_SETTINGS, which SQL cannot read, so it enters as a boolean bind parameter
-        //     computed once per claim batch.
-        //   - Ordering: the same item's FACE_DETECTION row must be DONE, via a correlated EXISTS.
-        //     FOR UPDATE OF it names only the outer alias, so the subquery over ITEM_TREATMENTS is
-        //     legal beside it.
+            Set<Treatments> unavailable) {
+        // Rows that can't be processed yet are left out here, so that they never reach LIMIT: the
+        // processor claims one row at a time, ordered by item id, and would otherwise re-select and
+        // re-skip the same row forever. FOR UPDATE OF it names only the outer alias, so the subqueries
+        // over ITEM_TREATMENTS are legal beside it.
         //
         // The status list below is mirrored by the partial index idx_item_treatments_pending_item
         // (Schema.createItemTreatmentsTable), which is what keeps this claim off a full walk of
@@ -375,21 +450,85 @@ public class TreatmentDao {
                 JOIN DATA_SOURCES ds ON i.datasource_id = ds.id
                 WHERE it.status IN ('NEW', 'UPDATED', 'FAILED')
                   AND it.failure_count < ?
-                  AND (dt.treatment <> 'FACE_RECOGNITION' OR (? AND EXISTS (
-                        SELECT 1 FROM ITEM_TREATMENTS det
-                        JOIN DATASOURCE_TREATMENTS ddt ON det.datasource_treatment_id = ddt.id
-                        WHERE det.item_id = it.item_id
-                          AND ddt.datasource_id = dt.datasource_id
-                          AND ddt.treatment = 'FACE_DETECTION'
-                          AND det.status = 'DONE'
-                  )))
+                  AND dt.treatment <> ALL (?)
+                  %s
                 ORDER BY i.id
                 LIMIT ?
                 FOR UPDATE OF it SKIP LOCKED
-                """;
+                """.formatted(DEPENDENCY_CONDITIONS);
 
-        return dbAccess.query(sql, new ItemTreatmentWithDetailsRowMapper(),
-                maxFailureCount, embeddingModelReady, limit);
+        List<Object> args = new ArrayList<>();
+        args.add(maxFailureCount);
+        args.add(unavailable.stream().map(Treatments::name).toArray(String[]::new));
+        args.addAll(Collections.nCopies(PENDING_SOURCE_CONDITIONS, maxFailureCount));
+        args.add(limit);
+        return dbAccess.query(sql, new ItemTreatmentWithDetailsRowMapper(), args.toArray());
+    }
+
+    /**
+     * The data sources with an item that is being processed, or that is waiting and could be claimed now.
+     * Items that will never be claimed as things are, such as those that failed too often, don't count.
+     *
+     * @param unavailable treatments that can't run now
+     */
+    public Set<String> findDataSourcesWithWork(int maxFailureCount, Set<Treatments> unavailable) {
+        // The conditions for waiting items are those of the claim above.
+        String sql = """
+                SELECT ds.id
+                FROM DATA_SOURCES ds
+                WHERE ds.id IN (
+                    SELECT dt.datasource_id
+                    FROM ITEM_TREATMENTS it
+                    JOIN DATASOURCE_TREATMENTS dt ON it.datasource_treatment_id = dt.id
+                    WHERE it.status = 'INPROGRESS'
+                ) OR EXISTS (
+                    SELECT 1
+                    FROM ITEM_TREATMENTS it
+                    JOIN DATASOURCE_TREATMENTS dt ON it.datasource_treatment_id = dt.id
+                    WHERE dt.datasource_id = ds.id
+                      AND it.status IN ('NEW', 'UPDATED', 'FAILED')
+                      AND it.failure_count < ?
+                      AND dt.treatment <> ALL (?)
+                      %s
+                )
+                """.formatted(DEPENDENCY_CONDITIONS);
+
+        List<Object> args = new ArrayList<>();
+        args.add(maxFailureCount);
+        args.add(unavailable.stream().map(Treatments::name).toArray(String[]::new));
+        args.addAll(Collections.nCopies(PENDING_SOURCE_CONDITIONS, maxFailureCount));
+        return new HashSet<>(dbAccess.query(sql, (rs, rowNum) -> rs.getString("id"), args.toArray()));
+    }
+
+    /** One claim condition for each treatment that declares a {@link TreatmentDependency}. */
+    private static String dependencyConditions() {
+        return Arrays.stream(Treatments.values())
+                .filter(treatment -> treatment.getDependency().isPresent())
+                .map(treatment -> {
+                    TreatmentDependency dependency = treatment.getDependency().orElseThrow();
+                    String sources = dependency.sources().stream()
+                            .map(source -> "'" + source.name() + "'")
+                            .collect(Collectors.joining(", "));
+                    return switch (dependency.waitFor()) {
+                        case SUCCESS -> condition(treatment, "EXISTS", sources, "src.status = 'DONE'");
+                        case NOTHING_PENDING -> condition(treatment, "NOT EXISTS", sources, """
+                                (src.status = 'INPROGRESS'
+                                 OR (src.status IN ('NEW', 'UPDATED', 'FAILED') AND src.failure_count < ?))""");
+                    };
+                })
+                .collect(Collectors.joining("\n"));
+    }
+
+    private static String condition(Treatments dependent, String exists, String sources, String sourceStatus) {
+        return """
+                AND (dt.treatment <> '%s' OR %s (
+                    SELECT 1 FROM ITEM_TREATMENTS src
+                    JOIN DATASOURCE_TREATMENTS sdt ON src.datasource_treatment_id = sdt.id
+                    WHERE src.item_id = it.item_id
+                      AND sdt.datasource_id = dt.datasource_id
+                      AND sdt.treatment IN (%s)
+                      AND %s
+                ))""".formatted(dependent.name(), exists, sources, sourceStatus);
     }
 
     /**
@@ -454,6 +593,20 @@ public class TreatmentDao {
     }
 
     /**
+     * Have an item go through a treatment again because its file has changed. The failures are forgotten: they
+     * were those of the old content, and a row that has reached the limit would never be claimed.
+     *
+     * @return false if the row was changed or deleted since {@code currentVersion}
+     */
+    public boolean runAgainForChangedFile(String itemTreatmentId, int currentVersion) {
+        return dbAccess.update("""
+                UPDATE ITEM_TREATMENTS
+                SET status = 'UPDATED', date_modified = ?, version = version + 1, failure_count = 0
+                WHERE id = ? AND version = ?
+                """, Timestamp.valueOf(LocalDateTime.now()), itemTreatmentId, currentVersion) > 0;
+    }
+
+    /**
      * Delete an item treatment
      */
     public boolean deleteItemTreatment(String datasourceTreatmentId, String itemId) {
@@ -464,30 +617,6 @@ public class TreatmentDao {
 
         int rowsAffected = dbAccess.update(sql, datasourceTreatmentId, itemId);
         return rowsAffected > 0;
-    }
-
-    /**
-     * Delete all item treatments for a specific datasource treatment
-     */
-    public int deleteItemTreatmentsByDatasourceTreatment(String datasourceTreatmentId) {
-        String sql = """
-                DELETE FROM ITEM_TREATMENTS
-                WHERE datasource_treatment_id = ?
-                """;
-
-        return dbAccess.update(sql, datasourceTreatmentId);
-    }
-
-    /**
-     * Delete all item treatments for a specific item
-     */
-    public int deleteItemTreatmentsByItem(String itemId) {
-        String sql = """
-                DELETE FROM ITEM_TREATMENTS
-                WHERE item_id = ?
-                """;
-
-        return dbAccess.update(sql, itemId);
     }
 
     /**
@@ -664,6 +793,87 @@ public class TreatmentDao {
         return results;
     }
 
+    /** Item treatments still to finish, which leaves out those that failed for good. Takes maxFailureCount(). */
+    private static final String IS_PENDING = """
+            (it.status IN ('NEW', 'UPDATED', 'INPROGRESS')
+                OR (it.status = 'FAILED' AND it.failure_count < ?))""";
+
+    /** How many items any of these treatments still has work for. An item counts once. */
+    public int countPendingItems(List<Treatments> treatments) {
+        String sql = """
+                SELECT count(DISTINCT it.item_id)
+                FROM ITEM_TREATMENTS it
+                JOIN DATASOURCE_TREATMENTS dt ON dt.id = it.datasource_treatment_id
+                WHERE %s AND dt.treatment = ANY (?)
+                """.formatted(IS_PENDING);
+        return dbAccess.queryForObject(sql, Integer.class, maxFailureCount(),
+                treatments.stream().map(Treatments::name).toArray(String[]::new));
+    }
+
+    /** How far a treatment has got. Items that failed for good are in neither number. */
+    public record Progress(int done, int pending) {}
+
+    /** In one data source. */
+    public Progress getProgress(Treatments treatment, String dataSourceId) {
+        String sql = """
+                SELECT count(*) FILTER (WHERE it.status = 'DONE') AS done,
+                       count(*) FILTER (WHERE %s) AS pending
+                FROM ITEM_TREATMENTS it
+                JOIN DATASOURCE_TREATMENTS dt ON dt.id = it.datasource_treatment_id
+                WHERE dt.treatment = ? AND dt.datasource_id = ?
+                """.formatted(IS_PENDING);
+        return dbAccess.queryForObject(sql,
+                (rs, rowNum) -> new Progress(rs.getInt("done"), rs.getInt("pending")),
+                maxFailureCount(), treatment.name(), dataSourceId);
+    }
+
+    private int maxFailureCount() {
+        try {
+            return Integer.parseInt(
+                    userSettingsDao.getSetting(UserSettingName.TREATMENT_MAX_FAILURE_COUNT).orElse("4"));
+        } catch (NumberFormatException e) {
+            return 4;
+        }
+    }
+
+    /**
+     * An item's whole text, as CONTENT and OCR extracted it: content first, then a blank line and the
+     * OCR text. Empty if there is none.
+     *
+     * <p>Chunk offsets in CHUNK_EMBEDDINGS count characters of exactly this string, so changing how it is
+     * put together means embedding everything again.
+     */
+    public String getExtractedText(String itemId) {
+        return getExtractedText(itemId, Integer.MAX_VALUE);
+    }
+
+    /**
+     * The start of {@link #getExtractedText(String)}, without reading a whole book for one chunk of it.
+     * The first {@code end} characters are right; what comes after them, if anything, may not be.
+     */
+    public String getExtractedText(String itemId, int end) {
+        // Long text is stored in numbered pieces that lose nothing, so within one source they are joined
+        // as they are. The pattern leaves out the ICC curves, which share this table.
+        // A piece that left() cuts still has at least `end` Java characters: PostgreSQL counts an emoji as
+        // one character, Java as two.
+        String sql = """
+                SELECT c.key LIKE 'ocr-%' AS from_ocr, left(c.value, ?) AS value
+                FROM ITEM_TREATMENT_RESULTS_CONTENT c
+                JOIN ITEM_TREATMENTS it ON c.item_treatment_id = it.id
+                WHERE it.item_id = ?
+                  AND c.key ~ '^(ocr-)?content(-[0-9]+)?$'
+                ORDER BY from_ocr, COALESCE(substring(c.key FROM '[0-9]+$')::int, 0)
+                """;
+        StringBuilder content = new StringBuilder();
+        StringBuilder ocr = new StringBuilder();
+        dbAccess.query(sql, (rs, rowNum) -> (rs.getBoolean("from_ocr") ? ocr : content).append(rs.getString("value")),
+                end, itemId);
+        if (!content.isEmpty() && !ocr.isEmpty()) {
+            content.append("\n\n");
+        }
+        return content.append(ocr).toString();
+    }
+
     /**
      * Delete all item treatment results for a specific item treatment from both metadata and content tables
      */
@@ -692,13 +902,14 @@ public class TreatmentDao {
      * Uses FOR UPDATE SKIP LOCKED to prevent contention between threads.
      * Marks all claimed items as INPROGRESS before committing.
      * @param batchSize maximum number of items to claim
+     * @param unavailable treatments that can't run now, whose rows stay pending
      * @return list of claimed items with details
      */
     @Transactional
     public List<ItemTreatmentWithDetails> claimItemsForProcessing(int batchSize, int maxFailureCount,
-            boolean embeddingModelReady) {
+            Set<Treatments> unavailable) {
         List<ItemTreatmentWithDetails> results =
-                getItemTreatmentsReadyForProcessing(batchSize, maxFailureCount, embeddingModelReady);
+                getItemTreatmentsReadyForProcessing(batchSize, maxFailureCount, unavailable);
         logger.info("Selected {} item treatments for processing", results.size());
 
         if (results.isEmpty()) {
@@ -728,6 +939,17 @@ public class TreatmentDao {
 
         logger.info("Successfully claimed {} item treatments", results.size());
         return results;
+    }
+
+    /**
+     * Undo a claim: the row is pending again and its failure count is unchanged. Does nothing if the row
+     * has been changed or deleted since it was claimed.
+     */
+    public void returnToPending(ItemTreatmentWithDetails claimed) {
+        // Not back to FAILED, which would count a failure. UPDATED is retried just the same.
+        ItemTreatmentStatus status = claimed.getStatus() == ItemTreatmentStatus.NEW
+                ? ItemTreatmentStatus.NEW : ItemTreatmentStatus.UPDATED;
+        updateItemTreatmentStatus(claimed.getItemTreatmentId(), status, claimed.getVersion());
     }
 
     /**
@@ -779,12 +1001,15 @@ public class TreatmentDao {
                 faceDetections, faceEmbeddings, null);
     }
 
-    /** Persist a handler's full output (results, geometry, embeddings, group upserts) in one transaction. */
+    /** Persist a handler's full output (results and all typed side data) in one transaction. */
     @Transactional
     public void saveTreatmentOutput(String itemTreatmentId, int version, ItemTreatmentStatus status,
             boolean deleteExistingResults, TreatmentOutput output) {
         saveItemTreatmentResult(itemTreatmentId, version, status, output.results(), deleteExistingResults,
                 output.faceDetections(), output.faceEmbeddings(), output.groupMutations());
+        if (output.chunkEmbeddings() != null) {
+            chunkEmbeddingDao.replaceChunkEmbeddings(itemTreatmentId, output.chunkEmbeddings());
+        }
     }
 
     /**
@@ -804,6 +1029,8 @@ public class TreatmentDao {
      * @param faceDetections face geometry, or <b>null</b> to leave stored rows alone (FAILED path)
      * @param faceEmbeddings embeddings with assigned group ids, or <b>null</b> to leave them alone
      * @param groupMutations FACE_GROUPS upserts to apply, or null/empty for none
+     * @throws StaleItemTreatmentException if the row was changed or deleted since {@code version};
+     *         nothing is saved then
      */
     @Transactional
     public void saveItemTreatmentResult(String itemTreatmentId, int version,
@@ -811,7 +1038,11 @@ public class TreatmentDao {
             List<FaceDetection> faceDetections, List<FaceEmbedding> faceEmbeddings,
             List<FaceGroupMutation> groupMutations) {
 
-        // If we need to delete existing results, do it first
+        // First, because it also locks the row: from here on nobody can change it before the commit.
+        if (updateItemTreatmentStatus(itemTreatmentId, status, version).isEmpty()) {
+            throw new StaleItemTreatmentException(itemTreatmentId, version);
+        }
+
         if (deleteExistingResults) {
             deleteItemTreatmentResults(itemTreatmentId);
         }
@@ -840,87 +1071,134 @@ public class TreatmentDao {
             faceDao.replaceFaceEmbeddings(itemTreatmentId, faceEmbeddings);
         }
 
-        // Update status to DONE or FAILED
-        updateItemTreatmentStatus(itemTreatmentId, status, version);
-
-        // Dependency upkeep, in the same transaction as the detection write. Both statements are
-        // no-ops unless the saved row is a FACE_DETECTION, so they are safe to run for any treatment.
-        if (status == ItemTreatmentStatus.DONE) {
-            // A completed (re-)detection means any previously-DONE recognition now describes geometry
-            // that may have changed; mark it UPDATED so it re-embeds with no rescan.
-            invalidateDependentRecognition(itemTreatmentId);
-        } else if (status == ItemTreatmentStatus.FAILED) {
-            // A detection that has exhausted its retries will never reach DONE, so its recognition
-            // row would be a permanent NEW zombie the ordering EXISTS can never release. Fail it too.
-            failTerminalDependentRecognition(itemTreatmentId);
+        // In the same transaction, so that a dependent treatment never looks finished beside newer input.
+        for (Treatments dependent : treatmentOf(itemTreatmentId).getDependents()) {
+            if (status == ItemTreatmentStatus.DONE) {
+                runAgainAfterSource(dependent, itemTreatmentId);
+            } else if (status == ItemTreatmentStatus.FAILED
+                    && dependent.getDependency().orElseThrow().waitFor() == WaitFor.SUCCESS) {
+                failWithSource(dependent, itemTreatmentId);
+            }
         }
     }
 
+    private Treatments treatmentOf(String itemTreatmentId) {
+        return Treatments.valueOf(dbAccess.queryForObject("""
+                SELECT dt.treatment FROM ITEM_TREATMENTS it
+                JOIN DATASOURCE_TREATMENTS dt ON it.datasource_treatment_id = dt.id
+                WHERE it.id = ?
+                """, String.class, itemTreatmentId));
+    }
 
     /**
-     * When {@code itemTreatmentId} is a completed FACE_DETECTION, flip the same item's DONE
-     * FACE_RECOGNITION row to UPDATED so it re-drives. No-op for any other treatment.
+     * A source has new output for its item, so what {@code dependent} made of the old output is stale.
+     *
+     * <p>A row being processed is included. The version moves on, so its save is refused
+     * ({@link StaleItemTreatmentException}) and it runs again.
      */
-    private void invalidateDependentRecognition(String detectionItemTreatmentId) {
-        // The recognition-side datasource treatment is matched by EXISTS, not by another FROM join:
-        // Postgres forbids referencing the UPDATE target (rec) from a join's ON in the FROM clause,
-        // but allows it anywhere in WHERE.
+    private void runAgainAfterSource(Treatments dependent, String sourceItemTreatmentId) {
+        // The dependent's datasource treatment is matched by EXISTS, not by another FROM join: Postgres
+        // forbids referencing the UPDATE target (dep) from a join's ON in the FROM clause, but allows it
+        // anywhere in WHERE.
         String sql = """
-                UPDATE ITEM_TREATMENTS rec
-                SET status = 'UPDATED', date_modified = ?, version = rec.version + 1
-                FROM ITEM_TREATMENTS det
-                JOIN DATASOURCE_TREATMENTS ddt_det ON det.datasource_treatment_id = ddt_det.id
-                WHERE det.id = ?
-                  AND ddt_det.treatment = 'FACE_DETECTION'
-                  AND rec.item_id = det.item_id
-                  AND rec.status = 'DONE'
+                UPDATE ITEM_TREATMENTS dep
+                SET status = 'UPDATED', date_modified = ?, version = dep.version + 1
+                FROM ITEM_TREATMENTS src
+                WHERE src.id = ?
+                  AND dep.item_id = src.item_id
+                  AND dep.status IN ('DONE', 'INPROGRESS')
                   AND EXISTS (
-                      SELECT 1 FROM DATASOURCE_TREATMENTS ddt_rec
-                      WHERE ddt_rec.id = rec.datasource_treatment_id
-                        AND ddt_rec.treatment = 'FACE_RECOGNITION'
-                        AND ddt_rec.datasource_id = ddt_det.datasource_id
+                      SELECT 1 FROM DATASOURCE_TREATMENTS ddt
+                      WHERE ddt.id = dep.datasource_treatment_id AND ddt.treatment = ?
                   )
                 """;
-        dbAccess.update(sql, Timestamp.valueOf(LocalDateTime.now()), detectionItemTreatmentId);
+        dbAccess.update(sql, Timestamp.valueOf(LocalDateTime.now()), sourceItemTreatmentId, dependent.name());
+    }
+
+    /** How many items have this treatment, whatever its status. */
+    public int countItemTreatments(Treatments treatment) {
+        return dbAccess.queryForObject("""
+                SELECT count(*) FROM ITEM_TREATMENTS it
+                JOIN DATASOURCE_TREATMENTS dt ON dt.id = it.datasource_treatment_id
+                WHERE dt.treatment = ?
+                """, Integer.class, treatment.name());
     }
 
     /**
-     * When {@code itemTreatmentId} is a FACE_DETECTION that has reached the failure ceiling, fail the
-     * same item's FACE_RECOGNITION row too, pinning its failure_count at the ceiling so it is not
-     * retried. No-op for any other treatment or a not-yet-terminal failure.
+     * Have every item go through a treatment again, those that had failed for good included. No status is
+     * left out: a row claimed at this very moment looks pending to this statement until it waits for it.
+     *
+     * <p>In batches, but in one transaction: a caller that stores a setting with it needs both or neither.
+     *
+     * @return how many
      */
-    private void failTerminalDependentRecognition(String detectionItemTreatmentId) {
-        int maxFailureCount;
-        try {
-            maxFailureCount = Integer.parseInt(
-                    userSettingsDao.getSetting(UserSettingName.TREATMENT_MAX_FAILURE_COUNT).orElse("4"));
-        } catch (NumberFormatException e) {
-            maxFailureCount = 4;
-        }
-        // EXISTS rather than a second FROM join, for the reason given in
-        // invalidateDependentRecognition: the UPDATE target cannot be referenced from a join's ON.
-        String sql = """
-                UPDATE ITEM_TREATMENTS rec
-                SET status = 'FAILED', date_modified = ?, version = rec.version + 1,
-                    failure_count = GREATEST(rec.failure_count, ?)
-                FROM ITEM_TREATMENTS det
-                JOIN DATASOURCE_TREATMENTS ddt_det ON det.datasource_treatment_id = ddt_det.id
-                WHERE det.id = ?
-                  AND ddt_det.treatment = 'FACE_DETECTION'
-                  AND det.failure_count >= ?
-                  AND rec.item_id = det.item_id
-                  AND rec.status <> 'FAILED'
+    @Transactional
+    public int runAllAgain(Treatments treatment) {
+        List<String> ids = dbAccess.queryForList("""
+                SELECT it.id FROM ITEM_TREATMENTS it
+                JOIN DATASOURCE_TREATMENTS dt ON dt.id = it.datasource_treatment_id
+                WHERE dt.treatment = ?
+                ORDER BY it.id
+                """, String.class, treatment.name());
+        return dbAccess.updateInBatches(ids, """
+                UPDATE ITEM_TREATMENTS
+                SET status = 'UPDATED', date_modified = ?, version = version + 1, failure_count = 0
+                WHERE id = ANY(?)
+                """, Timestamp.valueOf(LocalDateTime.now()));
+    }
+
+    /**
+     * Have documents embedded again whose vectors are another model's, because a search can't find them.
+     * Normal after an update of Enterfind that brings a new built-in model.
+     *
+     * <p>Batches are committed one by one: the next check finds what an interrupted run has left.
+     *
+     * @return how many
+     */
+    public int runAgainForOtherModels(String modelIdentity) {
+        // All vectors of an item come from one model, so looking at the first is enough.
+        String otherModel = """
+                it.status = 'DONE'
                   AND EXISTS (
-                      SELECT 1 FROM DATASOURCE_TREATMENTS ddt_rec
-                      WHERE ddt_rec.id = rec.datasource_treatment_id
-                        AND ddt_rec.treatment = 'FACE_RECOGNITION'
-                        AND ddt_rec.datasource_id = ddt_det.datasource_id
+                      SELECT 1 FROM CHUNK_EMBEDDINGS ce
+                      WHERE ce.item_treatment_id = it.id AND ce.chunk_index = 0 AND ce.model_identity <> ?
+                  )
+                """;
+        List<String> ids = dbAccess.queryForList("SELECT it.id FROM ITEM_TREATMENTS it WHERE " + otherModel
+                + "ORDER BY it.id", String.class, modelIdentity);
+        // The condition again, because a document may have been embedded since.
+        return dbAccess.updateInBatches(ids, """
+                UPDATE ITEM_TREATMENTS it
+                SET status = 'UPDATED', date_modified = ?, version = it.version + 1
+                WHERE %s
+                  AND it.id = ANY(?)
+                """.formatted(otherModel), Timestamp.valueOf(LocalDateTime.now()), modelIdentity);
+    }
+
+    /**
+     * When the source has reached the failure ceiling it will never be DONE, so {@code dependent} could
+     * never be claimed. Fail it too, pinning its failure_count at the ceiling so it is not retried.
+     */
+    private void failWithSource(Treatments dependent, String sourceItemTreatmentId) {
+        int maxFailureCount = maxFailureCount();
+        // EXISTS rather than a FROM join, for the reason given in runAgainAfterSource.
+        String sql = """
+                UPDATE ITEM_TREATMENTS dep
+                SET status = 'FAILED', date_modified = ?, version = dep.version + 1,
+                    failure_count = GREATEST(dep.failure_count, ?)
+                FROM ITEM_TREATMENTS src
+                WHERE src.id = ?
+                  AND src.failure_count >= ?
+                  AND dep.item_id = src.item_id
+                  AND dep.status <> 'FAILED'
+                  AND EXISTS (
+                      SELECT 1 FROM DATASOURCE_TREATMENTS ddt
+                      WHERE ddt.id = dep.datasource_treatment_id AND ddt.treatment = ?
                   )
                 """;
         dbAccess.update(sql, Timestamp.valueOf(LocalDateTime.now()), maxFailureCount,
-                detectionItemTreatmentId, maxFailureCount);
+                sourceItemTreatmentId, maxFailureCount, dependent.name());
     }
-
 
     /**
      * Row mapper for DataSourceTreatment

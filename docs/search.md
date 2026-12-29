@@ -10,9 +10,15 @@ A search is built from a few independent parts, any of which you can leave out:
 - **Search conditions** — structured filters on item attributes (see below).
 - **Folder** — scopes the search to a folder within a data source, so you can search just one part of a source.
 - **Name** — scopes to a specific data source by name.
-- **Sort direction** — ascending or descending.
+- **Sort direction** — newest or oldest first, by modified date. Semantic search sorts by relevance unless you choose the date.
 
 Results come back as a page of items with a total hit count, so you can page through large result sets (skip *n*, take *m*).
+
+## Keyword or semantic
+
+This page describes **keyword search**, the default: it finds every item that contains your words. Once an administrator has set up [semantic search](semantic-search.md), the search page also has a **Semantic** checkbox. Ticked, the search string is read as a description, and you get the 100 documents closest to it in meaning, whichever words they use.
+
+Folder, name and conditions work the same in both, so you can describe a topic and still require a word with a condition. What this page says about the *search string* — terms, quotes, prefixes — applies to keyword search only. [Keyword or semantic?](semantic-search.md#keyword-or-semantic) helps you choose.
 
 ## Search conditions
 
@@ -55,7 +61,10 @@ Search is only as rich as the treatments you've run:
 
 - The always-on [Name and Path](treatment-name-and-path.md) treatment means filenames and folders are always searchable.
 - Add [Content](treatment-content.md) and [OCR](treatment-ocr.md), and the text *inside* documents (born-digital and scanned), plus the metadata of pictures and videos, becomes searchable via the search string.
+- Add [Embeddings](semantic-search.md#the-embeddings-treatment), and that text can also be found by meaning, with semantic search.
 - Add the vision treatments ([Object Detection](treatment-object-detection.md), [Face Detection](treatment-face-detection.md), [Face Recognition](treatment-face-recognition.md)), and images become findable by their objects and by the people in them, via conditions and facets on the attributes those treatments produce.
+
+While Content or OCR still has documents to process, the results say how many, because words in their text may not be found yet.
 
 If something you expect to find isn't turning up, the first question is usually whether the treatment that would make it findable is enabled and has finished — check the treatment status counts on the source.
 
@@ -65,6 +74,6 @@ If you'd rather describe what you want than build conditions by hand, the [AI He
 
 ---
 
-**See also:** [Item Attributes](item-attributes.md) · [Saved Queries](saved-queries.md) · [Treatments](treatments.md) · [AI Helper](ai-helper.md) · [The API](api.md)
+**See also:** [Semantic Search](semantic-search.md) · [Item Attributes](item-attributes.md) · [Saved Queries](saved-queries.md) · [Treatments](treatments.md) · [AI Helper](ai-helper.md) · [The API](api.md)
 
 [← Back to documentation index](../README.md)

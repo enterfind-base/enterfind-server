@@ -17,6 +17,10 @@ GRANT ALL PRIVILEGES ON DATABASE enterfind_test TO enterfind_test;
 -- Connect to test database and grant schema privileges
 \c enterfind_test
 
+-- pgvector, for semantic search. Created here by the superuser because, unlike pg_trgm, it is not a
+-- trusted extension, so enterfind_test cannot create it itself.
+CREATE EXTENSION IF NOT EXISTS vector;
+
 -- Grant schema privileges
 GRANT ALL ON SCHEMA public TO enterfind_test;
 

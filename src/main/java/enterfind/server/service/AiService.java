@@ -16,6 +16,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 import enterfind.server.dao.SearchOperation;
 import enterfind.server.exception.InvalidArgumentException;
+import enterfind.server.model.AiCapability;
+import enterfind.server.model.AiCapabilityStatus;
 import enterfind.server.model.AiSearchInterpretation;
 import enterfind.server.model.FieldNameConstants;
 import enterfind.server.model.SearchCondition;
@@ -40,7 +42,7 @@ public class AiService {
      * Check if AI is configured and available.
      */
     public boolean isConfigured() {
-        return providerFactory.isConfigured();
+        return providerFactory.status(AiCapability.CHAT) == AiCapabilityStatus.CONFIGURED;
     }
 
     /**
@@ -55,7 +57,7 @@ public class AiService {
      */
     public boolean testConnection() {
         try {
-            if (!providerFactory.isConfigured()) {
+            if (!isConfigured()) {
                 logger.warn("AI provider not configured");
                 return false;
             }
@@ -74,6 +76,23 @@ public class AiService {
             logger.error("AI connection test failed", e);
             return false;
         }
+    }
+
+    /**
+     * @param working null if it wasn't tried, because the settings don't allow it
+     * @param detail why it doesn't work, or null
+     */
+    public record CapabilityTest(AiCapabilityStatus status, Boolean working, String detail) {}
+
+    /** Try the chat model. */
+    public CapabilityTest testChat() {
+        AiCapabilityStatus status = providerFactory.status(AiCapability.CHAT);
+        if (status != AiCapabilityStatus.CONFIGURED) {
+            return new CapabilityTest(status, null, null);
+        }
+        boolean working = testConnection();
+        return new CapabilityTest(status, working,
+                working ? null : "The chat model didn't answer. The server log has the error.");
     }
 
     /**
@@ -207,7 +226,7 @@ public class AiService {
                 "Please provide a search description.");
         }
         
-        if (!providerFactory.isConfigured()) {
+        if (!isConfigured()) {
             return AiSearchInterpretation.error(naturalLanguageQuery,
                 "AI is not configured. Please configure an AI provider in Settings.");
         }

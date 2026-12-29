@@ -1,6 +1,7 @@
 package enterfind.server.scan;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import enterfind.server.BaseDatabaseTest;
 import enterfind.server.TestFileUtils;
@@ -26,7 +28,9 @@ import enterfind.server.model.DataSourceStatus;
 import enterfind.server.model.DataSourceTreatment;
 import enterfind.server.model.ItemTreatment;
 import enterfind.server.model.ItemTreatmentStatus;
+import enterfind.server.model.ItemTreatmentWithDetails;
 import enterfind.server.model.LocalFileSystemDataSource;
+import enterfind.server.util.ProfileHelper;
 
 /**
  * Test for Scanner ItemTreatment functionality
@@ -34,6 +38,8 @@ import enterfind.server.model.LocalFileSystemDataSource;
 @SpringBootTest
 @DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_EACH_TEST_METHOD)
 class ScannerItemTreatmentTest extends BaseDatabaseTest {
+
+    private static final int MAX_FAILURES = 4;
 
     @Autowired
     private Scanner scanner;
@@ -105,6 +111,23 @@ class ScannerItemTreatmentTest extends BaseDatabaseTest {
         String name = item.getName();
         int dot = name.lastIndexOf('.');
         return dot >= 0 ? name.substring(dot + 1).toLowerCase() : "";
+    }
+
+    @Test
+    void aScanLeavesProcessingWhenThereAreItemsToProcess() {
+        scanner.scan(testDataSource);
+        assertThat(dataSourceDao.findById(testDataSourceId).orElseThrow().getStatus())
+            .as("in alpha nothing would end PROCESSING again").isEqualTo(DataSourceStatus.IDLE);
+
+        ReflectionTestUtils.setField(scanner, "profileHelper", mock(ProfileHelper.class));
+        scanner.scan(testDataSource);
+        assertThat(dataSourceDao.findById(testDataSourceId).orElseThrow().getStatus())
+            .isEqualTo(DataSourceStatus.PROCESSING);
+
+        dbAccess.update("UPDATE ITEM_TREATMENTS SET status = 'DONE'");
+        scanner.scan(testDataSource);
+        assertThat(dataSourceDao.findById(testDataSourceId).orElseThrow().getStatus())
+            .isEqualTo(DataSourceStatus.IDLE);
     }
 
     @Test
@@ -379,6 +402,36 @@ class ScannerItemTreatmentTest extends BaseDatabaseTest {
             
         assertThat(updatedTreatment).isNotNull();
         assertThat(updatedTreatment.getStatus()).isEqualTo(ItemTreatmentStatus.UPDATED);
+    }
+
+    /** The new content may well work, so the failures of the old one must not count against it. */
+    @Test
+    void anItemThatFailedForGoodIsTriedAgainOnceItsFileChanges() throws IOException {
+        scanner.scan(testDataSource);
+        dbAccess.update("UPDATE ITEM_TREATMENTS SET status = 'DONE'");
+        Item item = itemDao.findItemsByDatasource(testDataSourceId).stream()
+            .filter(it -> it.getPath() == null || it.getPath().isEmpty())
+            .findFirst().orElseThrow();
+        String content = treatmentDao.getItemTreatment(contentTreatment.getId(), item.getId()).orElseThrow().getId();
+        for (int i = 0; i < MAX_FAILURES; i++) {
+            int version = treatmentDao.getItemTreatmentById(content).orElseThrow().getVersion();
+            treatmentDao.updateItemTreatmentStatus(content, ItemTreatmentStatus.FAILED, version);
+        }
+        assertThat(claimable()).as("it has failed for good").isEmpty();
+        assertThat(treatmentDao.countPendingItems(List.of(Treatments.CONTENT))).isZero();
+
+        Files.writeString(tempTestDir.resolve(item.getName()), "modified", StandardOpenOption.APPEND);
+        scanner.scan(testDataSource);
+
+        assertThat(treatmentDao.getItemTreatmentById(content).orElseThrow().getStatus())
+            .isEqualTo(ItemTreatmentStatus.UPDATED);
+        assertThat(treatmentDao.countPendingItems(List.of(Treatments.CONTENT))).isOne();
+        assertThat(claimable()).as("what counts as pending can be claimed").contains(content);
+    }
+
+    private List<String> claimable() {
+        return treatmentDao.getItemTreatmentsReadyForProcessing(100, MAX_FAILURES, Set.of()).stream()
+            .map(ItemTreatmentWithDetails::getItemTreatmentId).toList();
     }
 
     @Test

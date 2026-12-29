@@ -34,6 +34,8 @@ import enterfind.server.util.Utilities;
 
 class TreatmentDaoTest extends BaseDatabaseTest {
 
+    private static final int MAX_FAILURES = 4;
+
     @Autowired
     private TreatmentDao treatmentDao;
 
@@ -317,7 +319,7 @@ class TreatmentDaoTest extends BaseDatabaseTest {
         treatmentDao.addItemTreatment(ocrTreatment.getId(), item3Id, ItemTreatmentStatus.INPROGRESS); // Should not be included
         
         // When
-        List<ItemTreatmentWithDetails> results = treatmentDao.getItemTreatmentsReadyForProcessing(200, Integer.MAX_VALUE, true);
+        List<ItemTreatmentWithDetails> results = treatmentDao.getItemTreatmentsReadyForProcessing(200, MAX_FAILURES, Set.of());
         
         // Then
         assertThat(results).hasSize(4); // Only NEW and UPDATED statuses should be included
@@ -394,7 +396,7 @@ class TreatmentDaoTest extends BaseDatabaseTest {
         }
         
         // When - use limit of 3
-        List<ItemTreatmentWithDetails> results = treatmentDao.getItemTreatmentsReadyForProcessing(3, Integer.MAX_VALUE, true);
+        List<ItemTreatmentWithDetails> results = treatmentDao.getItemTreatmentsReadyForProcessing(3, MAX_FAILURES, Set.of());
 
         // Then - should return exactly 3 (the limit)
         assertThat(results.size()).isEqualTo(3);
@@ -441,13 +443,13 @@ class TreatmentDaoTest extends BaseDatabaseTest {
         treatmentDao.addItemTreatment(objectDetectionTreatment.getId(), lastItemId, ItemTreatmentStatus.NEW);
         
         // When - use limit of 4
-        List<ItemTreatmentWithDetails> results = treatmentDao.getItemTreatmentsReadyForProcessing(4, Integer.MAX_VALUE, true);
+        List<ItemTreatmentWithDetails> results = treatmentDao.getItemTreatmentsReadyForProcessing(4, MAX_FAILURES, Set.of());
 
         // Then - should return exactly 4 (the limit), out of 5 total treatments
         assertThat(results.size()).isEqualTo(4);
 
         // Verify all 5 treatments exist in total
-        List<ItemTreatmentWithDetails> allResults = treatmentDao.getItemTreatmentsReadyForProcessing(100, Integer.MAX_VALUE, true);
+        List<ItemTreatmentWithDetails> allResults = treatmentDao.getItemTreatmentsReadyForProcessing(100, MAX_FAILURES, Set.of());
         assertThat(allResults.size()).isEqualTo(5);
         
         // Verify that results are still sorted by item ID
@@ -740,8 +742,8 @@ class TreatmentDaoTest extends BaseDatabaseTest {
                 treatmentDao.getItemTreatment(recognition.getId(), itemId).orElseThrow().getId());
     }
 
-    private List<Treatments> claimable(boolean embeddingModelReady) {
-        return treatmentDao.getItemTreatmentsReadyForProcessing(200, Integer.MAX_VALUE, embeddingModelReady)
+    private List<Treatments> claimable(Treatments... unavailable) {
+        return treatmentDao.getItemTreatmentsReadyForProcessing(200, MAX_FAILURES, Set.of(unavailable))
                 .stream().map(ItemTreatmentWithDetails::getTreatmentName).toList();
     }
 
@@ -759,13 +761,13 @@ class TreatmentDaoTest extends BaseDatabaseTest {
     void recognitionIsNotClaimedUntilItsDetectionIsDone() {
         FacePipeline pipeline = seedFacePipeline();
 
-        assertThat(claimable(true))
+        assertThat(claimable())
                 .as("recognition must wait for the geometry it consumes")
                 .containsExactly(Treatments.FACE_DETECTION);
 
         dbAccess.update("UPDATE ITEM_TREATMENTS SET status = 'DONE' WHERE id = ?", pipeline.detectionRow());
 
-        assertThat(claimable(true))
+        assertThat(claimable())
                 .as("and becomes claimable the moment its detection is DONE")
                 .containsExactly(Treatments.FACE_RECOGNITION);
     }
@@ -780,10 +782,10 @@ class TreatmentDaoTest extends BaseDatabaseTest {
         FacePipeline pipeline = seedFacePipeline();
         dbAccess.update("UPDATE ITEM_TREATMENTS SET status = 'DONE' WHERE id = ?", pipeline.detectionRow());
 
-        assertThat(claimable(false))
+        assertThat(claimable(Treatments.FACE_RECOGNITION))
                 .as("a finished detection is not enough - there is nothing to embed with")
                 .isEmpty();
-        assertThat(claimable(true))
+        assertThat(claimable())
                 .as("selecting a model releases the very same row")
                 .containsExactly(Treatments.FACE_RECOGNITION);
     }
@@ -833,7 +835,7 @@ class TreatmentDaoTest extends BaseDatabaseTest {
     @Test
     void aDetectionPastTheFailureCeilingFailsItsRecognitionRowToo() {
         FacePipeline pipeline = seedFacePipeline();
-        dbAccess.update("UPDATE ITEM_TREATMENTS SET failure_count = 4 WHERE id = ?", pipeline.detectionRow());
+        dbAccess.update("UPDATE ITEM_TREATMENTS SET failure_count = ? WHERE id = ?", MAX_FAILURES, pipeline.detectionRow());
         int version = treatmentDao.getItemTreatmentById(pipeline.detectionRow()).orElseThrow().getVersion();
 
         treatmentDao.saveItemTreatmentResult(pipeline.detectionRow(), version,
@@ -843,6 +845,30 @@ class TreatmentDaoTest extends BaseDatabaseTest {
         assertThat(dbAccess.queryForObject("SELECT failure_count FROM ITEM_TREATMENTS WHERE id = ?",
                 Integer.class, pipeline.recognitionRow()))
                 .as("pinned at the ceiling so it is not retried on its own account")
-                .isGreaterThanOrEqualTo(4);
+                .isGreaterThanOrEqualTo(MAX_FAILURES);
+        assertThat(claimable()).as("neither is tried again").isEmpty();
+    }
+
+    /**
+     * The other side of the ceiling: a detection that will be tried again may still succeed. Failing its
+     * recognition row now would be final, because a later success only re-queues DONE and INPROGRESS rows.
+     */
+    @Test
+    void aDetectionThatWillBeRetriedLeavesItsRecognitionRowWaiting() {
+        FacePipeline pipeline = seedFacePipeline();
+
+        for (int failures = 1; failures < MAX_FAILURES; failures++) {
+            saveDetection(pipeline, ItemTreatmentStatus.FAILED);
+            assertThat(statusOf(pipeline.recognitionRow())).as("after %d failures", failures).isEqualTo("NEW");
+            assertThat(claimable()).as("only the detection is tried again").containsExactly(Treatments.FACE_DETECTION);
+        }
+
+        saveDetection(pipeline, ItemTreatmentStatus.DONE);
+        assertThat(claimable()).as("the last try succeeded").containsExactly(Treatments.FACE_RECOGNITION);
+    }
+
+    private void saveDetection(FacePipeline pipeline, ItemTreatmentStatus status) {
+        int version = treatmentDao.getItemTreatmentById(pipeline.detectionRow()).orElseThrow().getVersion();
+        treatmentDao.saveItemTreatmentResult(pipeline.detectionRow(), version, status, List.of(), false, null);
     }
 }

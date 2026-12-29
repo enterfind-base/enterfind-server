@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import ai.djl.repository.zoo.ModelZoo;
+import ai.djl.util.Utils;
 
 /**
  * Regression test for the DJL model-zoo class-initialization deadlock.
@@ -70,5 +71,14 @@ class DjlBootstrapTest {
         assertThat(ModelZoo.listModelZoo())
             .as("The default model zoo should be registered after initialization")
             .isNotEmpty();
+    }
+
+    /** On EC2 it would report the instance to its makers; with an NVIDIA GPU, fetch another tokenizer library. */
+    @Test
+    void djlMakesNoNetworkRequestsOfItsOwn() {
+        DjlBootstrap.ensureInitialized();
+
+        assertThat(Utils.getEnvOrSystemProperty("OPT_OUT_TRACKING")).isEqualTo("true");
+        assertThat(Utils.getEnvOrSystemProperty("RUST_FLAVOR")).isEqualTo("cpu");
     }
 }

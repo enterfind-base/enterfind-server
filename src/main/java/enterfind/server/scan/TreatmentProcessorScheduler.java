@@ -1,11 +1,8 @@
 package enterfind.server.scan;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +13,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
 import enterfind.server.config.ApplianceMode;
+import enterfind.server.dao.DataSourceDao;
 import enterfind.server.dao.Schema;
 import enterfind.server.dao.UserSettingsDao;
 import enterfind.server.model.UserSettingName;
@@ -26,22 +24,22 @@ import enterfind.server.model.UserSettingName;
 public class TreatmentProcessorScheduler {
     private static final Logger logger = LoggerFactory.getLogger(TreatmentProcessorScheduler.class);
 
-    // Maximum time a thread can run before being forcibly interrupted (in seconds)
-    private static final int THREAD_TIMEOUT_SECONDS = 600; // 10 minutes
-
     private final TreatmentProcessor treatmentProcessor;
     private final Schema schema;
     private final UserSettingsDao userSettingsDao;
     private final ApplianceMode applianceMode;
+    private final ItemTimeLimit itemTimeLimit;
+    private final DataSourceDao dataSourceDao;
     private final List<Thread> activeThreads = new ArrayList<>();
-    private final Map<Thread, Instant> threadStartTimes = new ConcurrentHashMap<>();
 
     @Autowired
-    public TreatmentProcessorScheduler(TreatmentProcessor treatmentProcessor, Schema schema, UserSettingsDao userSettingsDao, ApplianceMode applianceMode) {
+    public TreatmentProcessorScheduler(TreatmentProcessor treatmentProcessor, Schema schema, UserSettingsDao userSettingsDao, ApplianceMode applianceMode, ItemTimeLimit itemTimeLimit, DataSourceDao dataSourceDao) {
         this.treatmentProcessor = treatmentProcessor;
         this.schema = schema;
         this.userSettingsDao = userSettingsDao;
         this.applianceMode = applianceMode;
+        this.itemTimeLimit = itemTimeLimit;
+        this.dataSourceDao = dataSourceDao;
     }
 
     /**
@@ -54,47 +52,27 @@ public class TreatmentProcessorScheduler {
             if (!thread.isAlive()) {
                 logger.info("Removing finished thread: {}", thread.getName());
                 iterator.remove();
-                threadStartTimes.remove(thread);
             }
         }
         return activeThreads.size();
     }
 
     /**
-     * Thread governor: checks for stuck threads and forcibly interrupts them.
-     * Runs every 30 seconds to monitor thread health.
+     * Interrupts treatments that have spent too long on one item. A thread that doesn't respond is no
+     * longer counted, so that a replacement can be started.
      */
     @Scheduled(fixedDelay = 30000)
     public synchronized void monitorAndKillStuckThreads() {
-        Instant now = Instant.now();
-        Iterator<Map.Entry<Thread, Instant>> iterator = threadStartTimes.entrySet().iterator();
+        activeThreads.removeAll(itemTimeLimit.interruptOverdue());
+    }
 
-        while (iterator.hasNext()) {
-            Map.Entry<Thread, Instant> entry = iterator.next();
-            Thread thread = entry.getKey();
-            Instant startTime = entry.getValue();
-
-            long runningSeconds = now.getEpochSecond() - startTime.getEpochSecond();
-
-            if (runningSeconds > THREAD_TIMEOUT_SECONDS) {
-                logger.error("Thread {} has been running for {} seconds (timeout: {} seconds). Forcibly interrupting!",
-                            thread.getName(), runningSeconds, THREAD_TIMEOUT_SECONDS);
-
-                // Interrupt the thread
-                thread.interrupt();
-
-                // If it's still alive after interruption, log and abandon it
-                if (thread.isAlive()) {
-                    logger.error("Thread {} did not respond to interrupt. Removing from active tracking to prevent thread leak.",
-                                thread.getName());
-                    // Remove from activeThreads so it's no longer counted and a replacement can be spawned
-                    activeThreads.remove(thread);
-                }
-
-                // Remove from tracking
-                iterator.remove();
-            }
-        }
+    /**
+     * Shows which data sources are being processed. On its own schedule, because processing is skipped in
+     * appliance mode, and a status from before would then stay for good.
+     */
+    @Scheduled(fixedDelay = 10000)
+    public void updateDataSourceStatuses() {
+        dataSourceDao.updateProcessingStatuses(treatmentProcessor.dataSourcesWithWork());
     }
 
     // Runs every 10 seconds after previous run completes
@@ -113,11 +91,7 @@ public class TreatmentProcessorScheduler {
         int aliveThreads = cleanupAndCountAliveThreads();
 
         // Determine desired thread count
-        int desiredThreads = Integer.parseInt(
-            userSettingsDao.getSetting(UserSettingName.CONCURRENT_TREATMENT_PROCESSORS)
-                .orElse("3")
-        );
-        desiredThreads = Math.max(1, desiredThreads); // Ensure at least 1 thread
+        int desiredThreads = desiredThreads();
 
         // Calculate how many new threads to start (less conservative approach)
         int threadsToStart = desiredThreads - aliveThreads;
@@ -135,30 +109,48 @@ public class TreatmentProcessorScheduler {
             Thread thread = new Thread(() -> {
                 logger.info("Thread {} started.", threadNum);
                 try {
-                    int maxIterations = 100; // Limit iterations per cycle to prevent infinite loops
-                    int iterations = 0;
                     int processed;
                     do {
                         processed = treatmentProcessor.processTreatments();
                         logger.info("Thread {} processed {} treatments in this iteration.", threadNum, processed);
-                        iterations++;
-                    } while (processed > 0 && iterations < maxIterations);
-
-                    if (iterations >= maxIterations) {
-                        logger.info("Thread {} reached max iterations limit ({}). Will restart in next cycle.", threadNum, maxIterations);
-                    }
+                    } while (processed > 0 && mayContinue());
                 } catch (Exception e) {
                     logger.error("Exception in TreatmentProcessor thread {}: ", threadNum, e);
                 }
                 logger.info("Thread {} finished.", threadNum);
             }, "TreatmentProcessorThread-" + threadNum);
 
-            // Record thread start time for governor monitoring
-            threadStartTimes.put(thread, Instant.now());
-
             thread.setDaemon(true); // Don't prevent JVM shutdown if stuck
             thread.start();
             activeThreads.add(thread);
         }
+    }
+
+    /**
+     * Whether the current thread may go on to another item. It works until nothing is left, which can take
+     * days, so whatever should stop it has to be noticed between two items.
+     */
+    private synchronized boolean mayContinue() {
+        if (schema.isSchemaUpdateInProgress()) {
+            logger.info("{} stops: schema update in progress", Thread.currentThread().getName());
+            return false;
+        }
+        // No longer in the list: it was given up as stuck, and another thread has taken its place.
+        if (!activeThreads.contains(Thread.currentThread())) {
+            return false;
+        }
+        if (activeThreads.size() > desiredThreads()) {
+            logger.info("{} stops: more threads than the setting allows", Thread.currentThread().getName());
+            activeThreads.remove(Thread.currentThread());
+            return false;
+        }
+        return true;
+    }
+
+    private int desiredThreads() {
+        return Math.max(1, Integer.parseInt(
+            userSettingsDao.getSetting(UserSettingName.CONCURRENT_TREATMENT_PROCESSORS)
+                .orElse("3")
+        ));
     }
 }

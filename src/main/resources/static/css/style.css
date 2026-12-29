@@ -293,6 +293,21 @@ body {
     color: var(--text-color);
 }
 
+/* The Semantic checkbox under the search box */
+.semantic-hint {
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+}
+
+.semantic-option {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.25rem 1rem;
+    max-width: 800px;
+    margin: 0.75rem auto 0;
+}
+
 /* Conditions Pills */
 .conditions-container {
     max-width: 800px;
@@ -530,6 +545,18 @@ body {
     color: var(--text-secondary);
 }
 
+.progress-note {
+    margin-bottom: 1rem;
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+}
+
+.facet-scope {
+    padding: 0.5rem 1rem;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+}
+
 .results-controls {
     display: flex;
     flex-wrap: wrap;
@@ -655,6 +682,41 @@ body {
     font-size: 0.75rem;
     color: var(--text-secondary);
     flex-shrink: 0;
+}
+
+/* The matched chunk takes a line of its own below the rest */
+.result-item-semantic {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+}
+
+.result-item .matched-chunk {
+    width: 100%;
+}
+
+.matched-chunk {
+    flex-shrink: 0;
+    min-width: 0;
+    text-align: left;
+    padding-left: 0.75rem;
+    border-left: 3px solid var(--border-color);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    overflow: hidden;
+}
+
+.matched-chunk:hover {
+    border-left-color: var(--primary-color);
+}
+
+.matched-chunk.expanded {
+    display: block;
 }
 
 /* Results Grid for Preview Mode */
@@ -933,6 +995,13 @@ body {
     background: #fef3c7;
     color: #d97706;
     border: 1px solid #fde68a;
+    animation: pulse 2s ease-in-out infinite;
+}
+
+.status-processing {
+    background: #eff6ff;
+    color: #2563eb;
+    border: 1px solid #bfdbfe;
     animation: pulse 2s ease-in-out infinite;
 }
 

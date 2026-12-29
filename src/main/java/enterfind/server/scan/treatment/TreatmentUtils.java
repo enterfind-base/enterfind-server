@@ -94,14 +94,25 @@ public final class TreatmentUtils {
         return MODEL_CACHE_DIR.resolve(contentHash);
     }
 
+    private static final String MODEL_FILE_NAME = HASH_CACHED_MODEL_NAME + ".onnx";
+
+    /** An origin that accepts the connection and then goes quiet would otherwise hold its thread forever. */
+    private static final int CONNECT_TIMEOUT_MS = 30_000;
+    private static final int READ_TIMEOUT_MS = 60_000;
+
     /** The model file inside a content-hash cache directory. */
     private static Path modelFileIn(Path modelDir) {
-        return modelDir.resolve(HASH_CACHED_MODEL_NAME + ".onnx");
+        return modelDir.resolve(MODEL_FILE_NAME);
     }
 
     /** True when the cache already holds the model with this content hash. */
     private static boolean isCached(String contentHash) {
-        return contentHash != null && Files.exists(modelFileIn(cacheDirFor(contentHash)));
+        return contentHash != null && isFileCachedByHash(contentHash, MODEL_FILE_NAME);
+    }
+
+    /** True when the cache already holds this file under this content hash. Never contacts the origin. */
+    public static boolean isFileCachedByHash(String contentHash, String fileName) {
+        return Files.exists(cacheDirFor(contentHash).resolve(fileName));
     }
 
     /** A completed transfer: the temp file holding the bytes, plus the origin's ETag for them. */
@@ -179,6 +190,8 @@ public final class TreatmentUtils {
      */
     private static Transfer transfer(String url, String ifNoneMatch) throws java.io.IOException {
         URLConnection connection = URI.create(url).toURL().openConnection();
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        connection.setReadTimeout(READ_TIMEOUT_MS);
         String etag = null;
         if (connection instanceof HttpURLConnection http) {
             if (ifNoneMatch != null && !ifNoneMatch.isBlank()) {
@@ -192,8 +205,15 @@ public final class TreatmentUtils {
 
         Files.createDirectories(MODEL_CACHE_DIR);
         Path temp = Files.createTempFile(MODEL_CACHE_DIR, "download-", ".onnx");
+        // Covers a server stopped mid-download; a no-op once the file has been moved into the cache.
+        temp.toFile().deleteOnExit();
         try (InputStream in = connection.getInputStream()) {
-            Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+            long received = Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
+            long expected = connection.getContentLengthLong();
+            if (expected >= 0 && received < expected) {
+                throw new java.io.IOException("The download of " + url + " stopped after " + received + " of "
+                        + expected + " bytes");
+            }
         } catch (java.io.IOException e) {
             Files.deleteIfExists(temp);
             throw e;
@@ -264,16 +284,38 @@ public final class TreatmentUtils {
      * hash as a constant, and the embedding handler passes the hash the picker derived and stored.
      */
     public static Path ensureModelCachedByHash(String url, String expectedHash) throws java.io.IOException {
-        if (isCached(expectedHash)) {
-            return cacheDirFor(expectedHash);
+        return ensureFileCachedByHash(url, expectedHash, MODEL_FILE_NAME);
+    }
+
+    /**
+     * The same for any pinned file a model needs, such as its tokenizer.
+     *
+     * @param fileName the name the file gets inside its cache directory
+     * @return the cache directory holding the file
+     */
+    public static Path ensureFileCachedByHash(String url, String expectedHash, String fileName)
+            throws java.io.IOException {
+        Path dir = cacheDirFor(expectedHash);
+        if (isFileCachedByHash(expectedHash, fileName)) {
+            return dir;
         }
-        FetchedModel fetched = fetchModelByContentHash(url);
-        if (!fetched.contentHash().equals(expectedHash)) {
-            throw new java.io.IOException("Model at " + url + " changed: expected sha256 " + expectedHash
-                    + " but got " + fetched.contentHash()
-                    + ". If the upstream change is intended, verify the new model and update its pin.");
+        Transfer transferred = Objects.requireNonNull(transfer(url, null),
+                () -> "Origin returned 304 for " + url + " without a conditional request");
+        try {
+            String hash = sha256Of(transferred.file());
+            if (!hash.equals(expectedHash)) {
+                throw new java.io.IOException("Model at " + url + " changed: expected sha256 " + expectedHash
+                        + " but got " + hash
+                        + ". If the upstream change is intended, verify the new model and update its pin.");
+            }
+            Files.createDirectories(dir);
+            Files.move(transferred.file(), dir.resolve(fileName), StandardCopyOption.REPLACE_EXISTING);
+            writeOrigin(dir, url, transferred.etag());
+            logger.info("Cached {} (sha256 {})", dir.resolve(fileName), hash);
+            return dir;
+        } finally {
+            Files.deleteIfExists(transferred.file());
         }
-        return fetched.modelDir();
     }
 
     /**

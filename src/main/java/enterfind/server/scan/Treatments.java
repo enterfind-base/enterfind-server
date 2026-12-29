@@ -1,7 +1,12 @@
 package enterfind.server.scan;
 
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+
 import enterfind.server.model.DataSourceInterface;
 import enterfind.server.scan.treatment.ContentTreatmentHandler;
+import enterfind.server.scan.treatment.EmbeddingsTreatmentHandler;
 import enterfind.server.scan.treatment.FaceDetectionTreatmentHandler;
 import enterfind.server.scan.treatment.FaceRecognitionTreatmentHandler;
 import enterfind.server.scan.treatment.NameAndPathTreatmentHandler;
@@ -49,17 +54,31 @@ public enum Treatments {
     FACE_RECOGNITION(
         FaceRecognitionTreatmentHandler.class,
         "Face Recognition",
-        "Groups detected faces into identities using an embedding model"
+        "Groups detected faces into identities using an embedding model",
+        TreatmentDependency.onSuccessOf(FACE_DETECTION)
+    ),
+    EMBEDDINGS(
+        EmbeddingsTreatmentHandler.class,
+        "Embeddings",
+        "Prepares extracted text for semantic search, which finds documents by meaning",
+        TreatmentDependency.onWhateverComesFrom(CONTENT, OCR)
     );
 
     private final Class<? extends TreatmentHandler> handlerClass;
     private final String label;
     private final String description;
+    private final TreatmentDependency dependency;
 
     Treatments(Class<? extends TreatmentHandler> handlerClass, String label, String description) {
+        this(handlerClass, label, description, null);
+    }
+
+    Treatments(Class<? extends TreatmentHandler> handlerClass, String label, String description,
+            TreatmentDependency dependency) {
         this.handlerClass = handlerClass;
         this.label = label;
         this.description = description;
+        this.dependency = dependency;
     }
 
     public String getLabel() {
@@ -68,6 +87,18 @@ public enum Treatments {
 
     public String getDescription() {
         return description;
+    }
+
+    /** The treatments whose output this one works on; empty for those that only need the file. */
+    public Optional<TreatmentDependency> getDependency() {
+        return Optional.ofNullable(dependency);
+    }
+
+    /** The treatments that work on this one's output. */
+    public List<Treatments> getDependents() {
+        return Arrays.stream(values())
+                .filter(it -> it.dependency != null && it.dependency.sources().contains(this))
+                .toList();
     }
 
     /**
@@ -97,5 +128,20 @@ public enum Treatments {
      */
     public boolean canProcessItem(Item item) {
         return handler().canProcess(item);
+    }
+
+    /** See {@link TreatmentHandler#whyUnavailable}. */
+    public Optional<String> whyUnavailable() {
+        return handler().whyUnavailable();
+    }
+
+    /** See {@link TreatmentHandler#maxAtOnce}. */
+    public int maxAtOnce() {
+        return handler().maxAtOnce();
+    }
+
+    /** See {@link TreatmentHandler#isOutage}. */
+    public boolean isOutage(Throwable failure) {
+        return handler().isOutage(failure);
     }
 }

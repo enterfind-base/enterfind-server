@@ -10,6 +10,8 @@ import org.springframework.stereotype.Controller;
 
 import enterfind.server.dao.SavedQueryDao;
 import enterfind.server.dao.Schema;
+import enterfind.server.dao.SearchMode;
+import enterfind.server.dao.SearchSortField;
 import enterfind.server.dao.SortDirection;
 import enterfind.server.exception.InvalidArgumentException;
 import enterfind.server.exception.NotFoundException;
@@ -86,6 +88,11 @@ public class SavedQueryController {
             throw new InvalidArgumentException("Saved query must have at least a search string or conditions");
         }
         
+        // A saved query that could never run is refused here rather than when it is recalled
+        SearchMode searchMode = input.searchMode() != null ? input.searchMode() : SearchMode.KEYWORD;
+        searchMode.requireSearchString(input.searchString());
+        SearchSortField sortBy = searchMode.sortBy(input.sortBy());
+
         // Convert SearchConditionInput to SearchCondition
         List<SearchCondition> queryConditions = input.queryConditions() != null ? 
             input.queryConditions().stream()
@@ -97,6 +104,8 @@ public class SavedQueryController {
             user.id(), 
             input.searchString(), 
             queryConditions, 
+            searchMode,
+            sortBy,
             input.sortDirection() != null ? input.sortDirection() : SortDirection.DESC
         );
     }

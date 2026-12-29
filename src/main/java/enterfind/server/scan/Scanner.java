@@ -121,9 +121,13 @@ public class Scanner {
             logger.error("Error during scan for datasource: {} (id: {})", dataSource.getName(), datasourceId, e);
             throw e;
         } finally {
-            // Always set status back to IDLE when done (whether successful or failed)
+            // Whether successful or failed. IDLE first, so that SCANNING ends whatever happens next.
             dataSourceDao.updateStatus(datasourceId, DataSourceStatus.IDLE);
-            logger.info("Set datasource status to IDLE: {} (id: {})", dataSource.getName(), datasourceId);
+            // In alpha nothing would end PROCESSING again: TreatmentProcessorScheduler doesn't exist there.
+            if (!isAlphaProfile()) {
+                dataSourceDao.updateProcessingStatuses(treatmentProcessor.dataSourcesWithWork());
+            }
+            logger.info("Ended status SCANNING of datasource: {} (id: {})", dataSource.getName(), datasourceId);
         }
     }
 
@@ -593,11 +597,8 @@ public class Scanner {
                     if (existingTreatment.getStatus() == ItemTreatmentStatus.DONE ||
                         existingTreatment.getStatus() == ItemTreatmentStatus.NEW ||
                         existingTreatment.getStatus() == ItemTreatmentStatus.FAILED) {
-                        boolean updated = treatmentDao.updateItemTreatmentStatus(
-                            existingTreatment.getId(),
-                            ItemTreatmentStatus.UPDATED,
-                            existingTreatment.getVersion()
-                        ).isPresent();
+                        boolean updated = treatmentDao.runAgainForChangedFile(
+                            existingTreatment.getId(), existingTreatment.getVersion());
                         if (updated) {
                             logger.info("Updated item treatment status to UPDATED for item {}", item.getFullPath());
                         } else {

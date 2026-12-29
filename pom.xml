@@ -76,7 +76,6 @@
 		<dependency>
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
-			<scope>runtime</scope>
 		</dependency>
 
 		<!-- WebSocket client for tunnel connection to AWS -->
@@ -89,6 +88,12 @@
 		<dependency>
 			<groupId>org.apache.commons</groupId>
 			<artifactId>commons-lang3</artifactId>
+		</dependency>
+
+		<!-- In-process cache for semantic search rankings. Version managed by Spring Boot. -->
+		<dependency>
+			<groupId>com.github.ben-manes.caffeine</groupId>
+			<artifactId>caffeine</artifactId>
 		</dependency>
 
 		<!-- Apache Commons Pool for object pooling -->
@@ -156,6 +161,16 @@
 		<dependency>
 			<groupId>ai.djl.onnxruntime</groupId>
 			<artifactId>onnxruntime-engine</artifactId>
+			<version>0.36.0</version>
+		</dependency>
+
+		<!-- Tokenizer of the built-in text embedding model (semantic search). A native library with no build
+		     for Intel Macs or Windows on ARM; only BuiltInTextEmbeddingModel may load it. Keep the version
+		     equal to the other DJL artifacts, and re-check BuiltInModelDownload.isSupportedPlatform and
+		     the settings in DjlBootstrap when changing it. -->
+		<dependency>
+			<groupId>ai.djl.huggingface</groupId>
+			<artifactId>tokenizers</artifactId>
 			<version>0.36.0</version>
 		</dependency>
 

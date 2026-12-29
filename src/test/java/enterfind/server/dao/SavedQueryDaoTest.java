@@ -51,7 +51,7 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition(FieldNameConstants.FIELD_CONTENT_TYPE, SearchOperation.EQUAL, "application/pdf")
         );
         
-        SavedQuery savedQuery = savedQueryDao.create(testUser1.id(), "pdf files", conditions, SortDirection.DESC);
+        SavedQuery savedQuery = savedQueryDao.create(testUser1.id(), "pdf files", conditions, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
 
         assertNotNull(savedQuery);
         assertNotNull(savedQuery.id());
@@ -69,7 +69,7 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition("name", SearchOperation.LIKE, "report")
         );
         
-        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SortDirection.DESC);
+        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
         Optional<SavedQuery> found = savedQueryDao.findById(created.id());
 
         assertTrue(found.isPresent());
@@ -96,9 +96,9 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition("name", SearchOperation.LIKE, "budget")
         );
 
-        savedQueryDao.create(testUser1.id(), "search1", conditions1, SortDirection.DESC);
-        savedQueryDao.create(testUser1.id(), "search2", conditions2, SortDirection.ASC);
-        savedQueryDao.create(testUser2.id(), null, conditions3, SortDirection.DESC);
+        savedQueryDao.create(testUser1.id(), "search1", conditions1, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
+        savedQueryDao.create(testUser1.id(), "search2", conditions2, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.ASC);
+        savedQueryDao.create(testUser2.id(), null, conditions3, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
 
         List<SavedQuery> user1Queries = savedQueryDao.findByUserId(testUser1.id());
         List<SavedQuery> user2Queries = savedQueryDao.findByUserId(testUser2.id());
@@ -121,7 +121,7 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition("path", SearchOperation.LIKE, "/documents")
         );
         
-        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SortDirection.DESC);
+        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
         boolean deleted = savedQueryDao.delete(created.id());
 
         assertTrue(deleted);
@@ -141,7 +141,7 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition("path", SearchOperation.LIKE, "/documents")
         );
         
-        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SortDirection.DESC);
+        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
         boolean deleted = savedQueryDao.deleteByIdAndUserId(created.id(), testUser1.id());
 
         assertTrue(deleted);
@@ -155,7 +155,7 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition("path", SearchOperation.LIKE, "/documents")
         );
         
-        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SortDirection.DESC);
+        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
         boolean deleted = savedQueryDao.deleteByIdAndUserId(created.id(), testUser2.id());
 
         assertFalse(deleted);
@@ -172,7 +172,7 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition("datasourcename", SearchOperation.EQUAL, "MainServer")
         );
         
-        SavedQuery savedQuery = savedQueryDao.create(testUser1.id(), "complex search", conditions, SortDirection.ASC);
+        SavedQuery savedQuery = savedQueryDao.create(testUser1.id(), "complex search", conditions, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.ASC);
 
         assertNotNull(savedQuery);
         assertEquals(4, savedQuery.queryConditions().size());
@@ -196,7 +196,7 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
             new SearchCondition("path", SearchOperation.LIKE, "/documents")
         );
         
-        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SortDirection.DESC);
+        SavedQuery created = savedQueryDao.create(testUser1.id(), null, conditions, SearchMode.KEYWORD, SearchSortField.MODIFIED, SortDirection.DESC);
         
         // Delete the user
         String deleteSql = "DELETE FROM HUMAN_USERS WHERE id = ?";
@@ -205,5 +205,21 @@ public class SavedQueryDaoTest extends BaseDatabaseTest {
         // Saved query should also be deleted due to cascade
         Optional<SavedQuery> found = savedQueryDao.findById(created.id());
         assertFalse(found.isPresent());
+    }
+
+    @Test
+    public void aSemanticQueryKeepsItsModeAndSortOrder() {
+        SavedQuery byRelevance = savedQueryDao.create(testUser1.id(), "hotel stays", List.of(),
+            SearchMode.SEMANTIC, SearchSortField.RELEVANCE, SortDirection.ASC);
+        SavedQuery byDate = savedQueryDao.create(testUser1.id(), "hotel stays", List.of(),
+            SearchMode.SEMANTIC, SearchSortField.MODIFIED, SortDirection.ASC);
+
+        assertEquals(byRelevance.searchMode(), savedQueryDao.findById(byRelevance.id()).orElseThrow().searchMode());
+        SavedQuery found = savedQueryDao.findByUserId(testUser1.id()).stream()
+            .filter(it -> it.id().equals(byDate.id())).findFirst().orElseThrow();
+        assertEquals(SearchMode.SEMANTIC, found.searchMode());
+        assertEquals(SearchSortField.MODIFIED, found.sortBy());
+        assertEquals("Semantic: hotel stays", byRelevance.name());
+        assertEquals("Semantic: hotel stays [by date] [ASC]", byDate.name());
     }
 }

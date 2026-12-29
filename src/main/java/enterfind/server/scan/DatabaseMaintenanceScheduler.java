@@ -11,6 +11,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import enterfind.server.config.ApplianceMode;
 import enterfind.server.dao.DBAccess;
 import enterfind.server.dao.Schema;
+import enterfind.server.service.DatabaseMaintenanceService;
 
 /**
  * Scheduler for database maintenance tasks.
@@ -26,12 +27,15 @@ public class DatabaseMaintenanceScheduler {
     private final DBAccess dbAccess;
     private final Schema schema;
     private final ApplianceMode applianceMode;
+    private final DatabaseMaintenanceService databaseMaintenanceService;
 
     @Autowired
-    public DatabaseMaintenanceScheduler(DBAccess dbAccess, Schema schema, ApplianceMode applianceMode) {
+    public DatabaseMaintenanceScheduler(DBAccess dbAccess, Schema schema, ApplianceMode applianceMode,
+            DatabaseMaintenanceService databaseMaintenanceService) {
         this.dbAccess = dbAccess;
         this.schema = schema;
         this.applianceMode = applianceMode;
+        this.databaseMaintenanceService = databaseMaintenanceService;
     }
 
     /**
@@ -60,16 +64,7 @@ public class DatabaseMaintenanceScheduler {
             return;
         }
         
-        try {
-            long startTime = System.currentTimeMillis();
-            dbAccess.executeAdmin("VACUUM ANALYZE");
-            long duration = System.currentTimeMillis() - startTime;
-            
-            logger.info("Completed VACUUM ANALYZE in {} ms", duration);
-        } catch (Exception e) {
-            logger.error("Error running VACUUM ANALYZE: {}", e.getMessage(), e);
-            // Don't fail - this is maintenance, not critical
-        }
+        databaseMaintenanceService.runAndWait();
     }
 
     /**

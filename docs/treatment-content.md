@@ -43,11 +43,13 @@ None required for typical use. Enable it on a data source and scan.
 
 ## Removing it
 
-Removing the Content treatment from a data source also removes the data it produced: the extracted text and metadata it contributed for that source's items are deleted along with the treatment. Search over that source will no longer match on content until you re-enable it and re-scan.
+Removing the Content treatment from a data source also removes the data it produced: the extracted text and metadata it contributed for that source's items are deleted along with the treatment. Search over that source will no longer match on content until you re-enable it and re-scan. If the source has [Embeddings](semantic-search.md#it-depends-on-content-or-ocr), the affected documents are processed again with the text from OCR; without OCR, Embeddings is removed too.
 
 ## Relationship to other treatments
 
 Content works alongside [OCR](treatment-ocr.md) to build the full searchable text of a document — Content from the embedded layer, OCR from the imagery — so enabling both on a mixed corpus is the norm. It's independent of the vision treatments, which add what's *depicted* in images rather than what's embedded as text or metadata.
+
+[Embeddings](semantic-search.md#the-embeddings-treatment) works on the text that Content and OCR extract, and makes it findable by meaning. When Content extracts new text from a document, Embeddings processes that document again.
 
 ---
 

@@ -214,8 +214,8 @@ public class HumanUserDaoTest extends BaseDatabaseTest {
 
         Optional<HumanUser> updated = humanUserDao.findById(user.id());
         assertTrue(updated.isPresent());
-        // Note: totpSecret is encrypted, so we can't directly compare
-        assertNotNull(updated.get().totpSecret());
+        assertEquals("newsecret", updated.get().totpSecret());
+        assertEquals("codes", updated.get().recoveryCodes(), "Recovery codes should be unchanged");
     }
 
     @Test
@@ -226,8 +226,8 @@ public class HumanUserDaoTest extends BaseDatabaseTest {
 
         Optional<HumanUser> updated = humanUserDao.findById(user.id());
         assertTrue(updated.isPresent());
-        // Note: recoveryCodes are encrypted, so we can't directly compare
-        assertNotNull(updated.get().recoveryCodes());
+        assertEquals("newcodes", updated.get().recoveryCodes());
+        assertEquals("secret123", updated.get().totpSecret(), "TOTP secret should be unchanged");
     }
 
     @Test

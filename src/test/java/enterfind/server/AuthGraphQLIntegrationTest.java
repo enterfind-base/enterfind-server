@@ -632,6 +632,26 @@ public class AuthGraphQLIntegrationTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void testDeleteHumanUser_cannotDeleteLastAdminWithApiKey() throws Exception {
+        // An API key isn't the administrator's own account, so the check for deleting oneself doesn't apply
+        UserCreationResult admin = authenticationService.createUser("admin", UserLevel.ADMIN, null);
+        authenticationService.createUser("reader", UserLevel.READER, null);
+        String keyValue = authenticationService
+            .createApiUser("admin-key", UserLevel.ADMIN, 30, admin.user().id()).keyValue();
+        String apiToken = authenticationService.loginWithApiKey("admin-key", keyValue).token();
+
+        JsonNode response = executeGraphQL(String.format("""
+            mutation {
+                deleteHumanUser(token: "%s", id: "%s")
+            }
+            """, apiToken, admin.user().id()));
+
+        assertEquals("Cannot delete the last remaining administrator",
+            response.path("errors").path(0).path("message").asString());
+        assertTrue(humanUserDao.findById(admin.user().id()).isPresent(), "The administrator should still exist");
+    }
+
+    @Test
     public void testUpdateHumanUser_cannotDeactivateOnlyUser() throws Exception {
         UserCreationResult admin = authenticationService.createUser("admin", UserLevel.ADMIN, null);
         String adminToken = getAuthToken(admin);

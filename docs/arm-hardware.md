@@ -52,7 +52,7 @@ These boards have no 64-bit mode. The image will not run on them regardless of O
 
 ## Note on ARMv8.0 boards (Cortex-A53)
 
-Boards built on Cortex-A53 — including the Raspberry Pi 3/4-era A53 clusters, Le Potato, Orange Pi Zero 2/3, and Pine64 — implement ARMv8.0, which predates the Large System Extensions (LSE) atomic instructions added in ARMv8.1. ONNX Runtime (used for object detection and face detection) targets ARMv8.0 and runs correctly on these boards. Code compiled specifically for ARMv8.1+ would SIGILL; no current dependency does this, but it is worth knowing if you build custom components.
+Boards built on Cortex-A53 — including the Raspberry Pi 3/4-era A53 clusters, Le Potato, Orange Pi Zero 2/3, and Pine64 — implement ARMv8.0, which predates the Large System Extensions (LSE) atomic instructions added in ARMv8.1. ONNX Runtime (used for object detection, face detection and semantic search's built-in model) targets ARMv8.0 and runs correctly on these boards. Code compiled specifically for ARMv8.1+ would SIGILL; no current dependency does this, but it is worth knowing if you build custom components.
 
 ---
 

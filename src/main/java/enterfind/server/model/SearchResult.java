@@ -2,6 +2,8 @@ package enterfind.server.model;
 
 import java.util.List;
 
+import enterfind.server.dao.SearchMode;
+import enterfind.server.dao.SearchSortField;
 import enterfind.server.dao.SortDirection;
 import enterfind.server.scan.Item;
 
@@ -17,6 +19,8 @@ public record SearchResult(
     int offset,
     int howmany,
     int totalHits,
+    SearchMode searchMode,
+    SearchSortField sortBy,
     SortDirection sortDirection,
     List<Item> items
 ) {

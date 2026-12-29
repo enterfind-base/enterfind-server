@@ -1,5 +1,7 @@
 package enterfind.server.scan.treatment;
 
+import java.util.Optional;
+
 import enterfind.server.model.DataSourceInterface;
 import enterfind.server.scan.DataProviderInterface;
 import enterfind.server.scan.Item;
@@ -34,5 +36,28 @@ public interface TreatmentHandler {
      */
     default boolean canProcess(Item item) {
         return true;
+    }
+
+    /**
+     * Why this treatment can't run at all at the moment, in words for an administrator; empty when it
+     * can. Meanwhile its items stay pending, and it can't be added to a data source. Asked before every
+     * claim, so it must be cheap.
+     */
+    default Optional<String> whyUnavailable() {
+        return Optional.empty();
+    }
+
+    /** How many items of this treatment can be processed at once. No more than that are claimed. */
+    default int maxAtOnce() {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * Whether a failure to process or save an item came from something this treatment depends on having
+     * stopped working, rather than from the item. The item then stays pending and the failure isn't
+     * counted, so {@link #whyUnavailable} must report the same problem, or the item is tried forever.
+     */
+    default boolean isOutage(Throwable failure) {
+        return false;
     }
 }

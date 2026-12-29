@@ -1,14 +1,19 @@
 package enterfind.server.scan;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -21,7 +26,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
 
 import enterfind.server.BaseDatabaseTest;
+import enterfind.server.config.ApplianceMode;
 import enterfind.server.dao.DataSourceDao;
+import enterfind.server.dao.ItemDao;
+import enterfind.server.dao.Schema;
 import enterfind.server.model.DataSourceInterface;
 import enterfind.server.model.DataSourceStatus;
 import enterfind.server.model.LocalFileSystemDataSource;
@@ -50,6 +58,15 @@ class ScanSchedulerIntegrationTest extends BaseDatabaseTest {
 
     @Autowired
     private CronScheduleCalculator cronCalculator;
+
+    @Autowired
+    private Schema schema;
+
+    @Autowired
+    private ApplianceMode applianceMode;
+
+    @Autowired
+    private ItemDao itemDao;
     
     private Path testDirectoryPath;
 
@@ -84,65 +101,102 @@ class ScanSchedulerIntegrationTest extends BaseDatabaseTest {
         }
     }
 
-    @Test
-    @DisplayName("Should not trigger scan for datasources without cron pattern")
-    void testSchedulerSkipsNoCronPatternDatasources() {
-        // Create a datasource WITHOUT a cron pattern
-        LocalFileSystemDataSource dataSource = new LocalFileSystemDataSource(
-            null,
-            "No Cron DS",
-            null,  // No cron pattern
-            LocalDateTime.now(),
-            null,
-            DataSourceStatus.IDLE,
-            testDirectoryPath.toString(),
-            null
-        );
-        
-        DataSourceInterface created = dataSourceDao.create(dataSource);
-        assertNotNull(created);
-        
-        String dsId = created.getType().extractDatasourceId(created);
-        
-        // Get initial state
-        DataSourceInterface before = dataSourceDao.findById(dsId).orElse(null);
-        assertNotNull(before);
-        assertNull(before.getDateLastScanned(), "Should not have been scanned yet");
-        
-        // Run the scheduler
-        scanRunner.runScheduledScans();
-        
-        // Verify nothing changed
-        DataSourceInterface after = dataSourceDao.findById(dsId).orElse(null);
-        assertNotNull(after);
-        assertNull(after.getDateLastScanned(), "Should still not have been scanned");
+    /**
+     * Records which data sources the scheduler starts a scan for, and scans nothing. The real scan runs in
+     * the background, so looking at the data source right afterwards couldn't show that none was started.
+     */
+    private static class RecordingScanner extends Scanner {
+        private final List<String> started = new ArrayList<>();
+
+        RecordingScanner() {
+            super(null, null, null, null, null, null, null);
+        }
+
+        @Override
+        public void scanAsync(DataSourceInterface dataSource) {
+            started.add(dataSource.getName());
+        }
+    }
+
+    private List<String> scansStarted() {
+        RecordingScanner recordingScanner = new RecordingScanner();
+        try {
+            new ScanRunner(dataSourceDao, recordingScanner, cronCalculator, schema, applianceMode).runScheduledScans();
+        } finally {
+            recordingScanner.shutdown();
+        }
+        return recordingScanner.started;
+    }
+
+    private String createDataSource(String name, String cronPattern, LocalDateTime created, LocalDateTime lastScanned) {
+        DataSourceInterface dataSource = dataSourceDao.create(new LocalFileSystemDataSource(
+            null, name, cronPattern, null, null, DataSourceStatus.IDLE, testDirectoryPath.toString(), null));
+        String id = dataSource.getType().extractDatasourceId(dataSource);
+        dbAccess.update("UPDATE DATA_SOURCES SET date_created = ?, date_last_scanned = ? WHERE id = ?",
+            Timestamp.valueOf(created), lastScanned == null ? null : Timestamp.valueOf(lastScanned), id);
+        return id;
+    }
+
+    /** Once a day, 12 hours from now: always due within the last day, never within the last hour. */
+    private static String dailyTwelveHoursFromNow() {
+        LocalDateTime time = LocalDateTime.now().plusHours(12);
+        return time.getMinute() + " " + time.getHour() + " * * *";
     }
 
     @Test
-    @DisplayName("Should handle invalid cron patterns gracefully")
-    void testSchedulerHandlesInvalidCronPatterns() {
-        // Create a datasource with invalid cron pattern
-        LocalFileSystemDataSource dataSource = new LocalFileSystemDataSource(
-            null,
-            "Invalid Cron DS",
-            "invalid pattern",  // Invalid cron
-            LocalDateTime.now(),
-            null,
-            DataSourceStatus.IDLE,
-            testDirectoryPath.toString(),
-            null
-        );
-        
-        DataSourceInterface created = dataSourceDao.create(dataSource);
-        assertNotNull(created);
-        
-        // Run the scheduler - should not throw, should log a warning instead
+    @DisplayName("Should scan a datasource that was never scanned once a scheduled time has passed since its creation")
+    void neverScannedDatasourceIsScannedWhenDue() {
+        createDataSource("Due", dailyTwelveHoursFromNow(), LocalDateTime.now().minusDays(1), null);
+        createDataSource("Not due", dailyTwelveHoursFromNow(), LocalDateTime.now().minusHours(1), null);
+
+        assertEquals(List.of("Due"), scansStarted());
+    }
+
+    @Test
+    @DisplayName("Should go by the last scan, not the creation, once a datasource has been scanned")
+    void scannedDatasourceIsScannedAgainWhenDue() {
+        LocalDateTime longAgo = LocalDateTime.now().minusDays(10);
+        createDataSource("Due", dailyTwelveHoursFromNow(), longAgo, LocalDateTime.now().minusDays(1));
+        createDataSource("Not due", dailyTwelveHoursFromNow(), longAgo, LocalDateTime.now().minusHours(1));
+
+        assertEquals(List.of("Due"), scansStarted());
+    }
+
+    @Test
+    @DisplayName("Should not start another scan while one is running")
+    void scanningDatasourceIsSkipped() {
+        String id = createDataSource("Scanning", "* * * * *", LocalDateTime.now().minusDays(1), null);
+        dbAccess.update("UPDATE DATA_SOURCES SET status = 'SCANNING' WHERE id = ?", id);
+
+        assertEquals(List.of(), scansStarted());
+    }
+
+    @Test
+    @DisplayName("Should skip missing and invalid cron patterns, and still scan the other datasources")
+    void missingAndInvalidCronPatternsAreSkipped() {
+        LocalDateTime yesterday = LocalDateTime.now().minusDays(1);
+        // The newest is looked at first, so the valid one comes after those to skip.
+        createDataSource("Valid", "* * * * *", yesterday.minusHours(1), null);
+        createDataSource("No pattern", null, yesterday, null);
+        createDataSource("Invalid pattern", "invalid pattern", yesterday, null);
+
+        assertEquals(List.of("Valid"), scansStarted());
+    }
+
+    @Test
+    @DisplayName("Should really scan a datasource that is due")
+    void dueDatasourceIsScanned() throws Exception {
+        Files.writeString(testDirectoryPath.resolve("scheduled.txt"), "content");
+        String id = createDataSource("Due", "* * * * *", LocalDateTime.now().minusDays(1), null);
+
         scanRunner.runScheduledScans();
-        
-        // Verify datasource still exists and was not scanned
-        DataSourceInterface after = dataSourceDao.findById(created.getType().extractDatasourceId(created)).orElse(null);
-        assertNotNull(after);
-        assertNull(after.getDateLastScanned(), "Invalid cron datasource should not be scanned");
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (dataSourceDao.findById(id).orElseThrow().getDateLastScanned() == null && System.nanoTime() < deadline) {
+            Thread.sleep(50);
+        }
+        assertNotNull(dataSourceDao.findById(id).orElseThrow().getDateLastScanned(), "was not scanned");
+        assertTrue(itemDao.findItemByDatasourceAndPath(id, null, "scheduled.txt").isPresent());
     }
 
     @Test

@@ -1,5 +1,11 @@
 version: '3.8'
 
+# UPGRADING? This file runs PostgreSQL 18, which can't open data written by PostgreSQL 16, the version in
+# earlier copies of this file. If you have such data, don't just replace your file: PostgreSQL won't start.
+# Your data stays intact. Either keep "image: postgres:16-alpine" and the volume path that goes with it (everything
+# but semantic search works), or follow "Moving a Compose installation to PostgreSQL 18" in
+# docs/operations.md.
+
 # Minimal Enterfind deployment: the app + Postgres, nothing else.
 # No reverse proxy, no TLS, no AWS - reach it on a port over your LAN or behind
 # a proxy you already operate. See docs/installation.md ("Compose: minimal") for
@@ -12,14 +18,14 @@ version: '3.8'
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg18  # PostgreSQL 18 with pgvector, for semantic search
     restart: unless-stopped
     environment:
       POSTGRES_DB: enterfind
       POSTGRES_USER: enterfind
       POSTGRES_PASSWORD: ${DB_PASSWORD:-change-me}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - postgres_data:/var/lib/postgresql  # up to PostgreSQL 17: /var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U enterfind -d enterfind"]
       interval: 30s
@@ -43,8 +49,10 @@ services:
       # PGID: "100"
     volumes:
       - ./logs:/app/logs
+      - enterfind_home:/home/enterfind  # downloaded models
       # Mount the documents you want to index, read-only:
       # - /path/to/your/documents:/data/documents:ro
 
 volumes:
+  enterfind_home:
   postgres_data:

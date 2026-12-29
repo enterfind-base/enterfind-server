@@ -53,6 +53,9 @@ public final class FieldNameConstants {
     /** Field name for the number of faces detected in an image */
     public static final String FIELD_FACE_COUNT = "facecount";
 
+    /** Field name saying that a document was too long for semantic search to cover all of it */
+    public static final String FIELD_EMBEDDINGS_TRUNCATED = "embeddings_truncated";
+
     /** Field name for treatment type identifier */
     public static final String FIELD_TREATMENT_TYPE = "treatmenttype";
     

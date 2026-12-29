@@ -5,12 +5,17 @@ package enterfind.server.model;
  */
 public enum DataSourceStatus {
     /**
-     * Data source is idle and ready for scanning
+     * Neither scanned nor processed. Items can be waiting for something that is missing, such as a model.
      */
     IDLE,
 
     /**
-     * Data source is currently being scanned
+     * Data source is currently being scanned, whether or not items are processed meanwhile
      */
-    SCANNING
+    SCANNING,
+
+    /**
+     * Not being scanned, but items are being processed, or are waiting and can be. Can be up to 10 seconds behind.
+     */
+    PROCESSING
 }

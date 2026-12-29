@@ -1068,7 +1068,7 @@ public class EndToEndIntegrationTest extends BaseDatabaseTest {
 
         String searchQuery = """
             query {
-                search(input: { query: "test" }) {
+                search(searchString: "test") {
                     totalHits
                 }
             }
@@ -1077,9 +1077,9 @@ public class EndToEndIntegrationTest extends BaseDatabaseTest {
         ResponseEntity<String> searchResponse = executeGraphQLQuery(searchQuery);
         JsonNode searchResult = parseGraphQLResponse(searchResponse);
 
-        assertThat(searchResult.path("errors").isArray() && searchResult.path("errors").size() > 0)
-            .withFailMessage("search query should fail without auth when users exist")
-            .isTrue();
+        assertThat(searchResult.path("errors").path(0).path("extensions").path("errorCode").asString())
+            .as("search without auth when users exist: %s", searchResult)
+            .isEqualTo("AUTHENTICATION_REQUIRED");
         logger.info("search query correctly rejected without authentication");
 
         logger.info("Unauthenticated request failure test completed successfully!");

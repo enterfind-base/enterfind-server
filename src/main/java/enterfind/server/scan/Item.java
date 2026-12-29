@@ -3,6 +3,8 @@ package enterfind.server.scan;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 
+import enterfind.server.model.SemanticMatch;
+
 public class Item extends AbstractItem {
     
 
@@ -13,6 +15,22 @@ public class Item extends AbstractItem {
     // For GraphQL - populated by SearchDAO
     private String dataSourceName;
     private String dataSourceType;
+
+    // Only on the results of a semantic search
+    private SemanticMatch semanticMatch;
+
+    public SemanticMatch getSemanticMatch() {
+        return semanticMatch;
+    }
+
+    public void setSemanticMatch(SemanticMatch semanticMatch) {
+        this.semanticMatch = semanticMatch;
+    }
+
+    /** For GraphQL. */
+    public Double getScore() {
+        return semanticMatch == null ? null : semanticMatch.score();
+    }
 
     // For GraphQL search result compatibility
     public String getFolder() {

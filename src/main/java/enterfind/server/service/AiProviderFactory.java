@@ -1,5 +1,9 @@
 package enterfind.server.service;
 
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.Optional;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.anthropic.AnthropicChatModel;
@@ -19,8 +23,11 @@ import com.anthropic.client.okhttp.AnthropicOkHttpClient;
 
 import enterfind.server.dao.SystemSettingsDao;
 import enterfind.server.exception.InvalidArgumentException;
+import enterfind.server.model.AiCapability;
+import enterfind.server.model.AiCapabilityStatus;
 import enterfind.server.model.AiProvider;
 import enterfind.server.model.AiSettingName;
+import enterfind.server.model.ProviderEmbeddingSettings;
 
 /**
  * Factory for creating AI provider ChatModel instances based on user settings.
@@ -73,17 +80,97 @@ public class AiProviderFactory {
                 .orElse(AiProvider.NONE);
     }
 
-    /**
-     * Check if any AI provider is properly configured.
-     */
-    public boolean isConfigured() {
-        AiProvider provider = getConfiguredProvider();
+    /** Whether the settings allow this use of the provider. Says nothing about whether the provider answers. */
+    public AiCapabilityStatus status(AiCapability capability) {
+        return status(capability, readSettings());
+    }
+
+    static AiCapabilityStatus status(AiCapability capability, Map<AiSettingName, String> settings) {
+        AiProvider provider = provider(settings);
+        if (provider == AiProvider.NONE) {
+            return AiCapabilityStatus.NO_PROVIDER;
+        }
+        if (capability == AiCapability.EMBEDDINGS) {
+            if (embeddingModelKey(provider) == null) {
+                return AiCapabilityStatus.NOT_SUPPORTED;
+            }
+            return embeddingSettings(settings)
+                    .map(it -> it.isComplete() ? AiCapabilityStatus.CONFIGURED : AiCapabilityStatus.MISSING_CONNECTION)
+                    .orElse(AiCapabilityStatus.NO_MODEL);
+        }
+        // Only Ollama has no default chat model.
+        if (provider == AiProvider.OLLAMA && text(settings, AiSettingName.OLLAMA_MODEL_NAME) == null) {
+            return AiCapabilityStatus.NO_MODEL;
+        }
+        String connection = text(settings, switch (provider) {
+            case OLLAMA -> AiSettingName.OLLAMA_API_URL;
+            case OPENAI -> AiSettingName.OPENAI_API_KEY;
+            case ANTHROPIC -> AiSettingName.ANTHROPIC_API_KEY;
+            case NONE -> throw new IllegalStateException();
+        });
+        return connection == null ? AiCapabilityStatus.MISSING_CONNECTION : AiCapabilityStatus.CONFIGURED;
+    }
+
+    /** The provider's embedding model, complete or not. Empty means the built-in model. */
+    public Optional<ProviderEmbeddingSettings> embeddingSettings() {
+        return embeddingSettings(readSettings());
+    }
+
+    static Optional<ProviderEmbeddingSettings> embeddingSettings(Map<AiSettingName, String> settings) {
+        AiProvider provider = provider(settings);
+        AiSettingName nameKey = embeddingModelKey(provider);
+        String modelName = nameKey == null ? null : text(settings, nameKey);
+        if (modelName == null) {
+            return Optional.empty();
+        }
+        boolean ollama = provider == AiProvider.OLLAMA;
+        return Optional.of(new ProviderEmbeddingSettings(provider,
+                text(settings, ollama ? AiSettingName.OLLAMA_API_URL : AiSettingName.OPENAI_BASE_URL),
+                ollama ? null : text(settings, AiSettingName.OPENAI_API_KEY),
+                modelName,
+                settings.getOrDefault(queryPrefixKey(provider), "")));
+    }
+
+    /** Null if the provider has no embedding models. */
+    static AiSettingName embeddingModelKey(AiProvider provider) {
         return switch (provider) {
-            case NONE -> false;
-            case OLLAMA -> isOllamaConfigured();
-            case OPENAI -> isOpenAiConfigured();
-            case ANTHROPIC -> isAnthropicConfigured();
+            case OLLAMA -> AiSettingName.OLLAMA_EMBEDDING_MODEL_NAME;
+            case OPENAI -> AiSettingName.OPENAI_EMBEDDING_MODEL_NAME;
+            case NONE, ANTHROPIC -> null;
         };
+    }
+
+    /** Null if the provider has no embedding models. */
+    static AiSettingName queryPrefixKey(AiProvider provider) {
+        return switch (provider) {
+            case OLLAMA -> AiSettingName.OLLAMA_EMBEDDING_QUERY_PREFIX;
+            case OPENAI -> AiSettingName.OPENAI_EMBEDDING_QUERY_PREFIX;
+            case NONE, ANTHROPIC -> null;
+        };
+    }
+
+    /** All AI settings in one query. The map is the caller's to change; what isn't set isn't in it. */
+    Map<AiSettingName, String> readSettings() {
+        Map<AiSettingName, String> settings = new EnumMap<>(AiSettingName.class);
+        for (SystemSettingsDao.AiSetting setting : systemSettingsDao.getAllAiSettings()) {
+            if (setting.value() != null) {
+                settings.put(setting.settingName(), setting.value());
+            }
+        }
+        return settings;
+    }
+
+    private static AiProvider provider(Map<AiSettingName, String> settings) {
+        try {
+            return AiProvider.valueOf(settings.getOrDefault(AiSettingName.AI_PROVIDER, AiProvider.NONE.name()));
+        } catch (IllegalArgumentException e) {
+            return AiProvider.NONE; // getConfiguredProvider() logs it
+        }
+    }
+
+    private static String text(Map<AiSettingName, String> settings, AiSettingName name) {
+        String value = settings.get(name);
+        return value == null || value.isBlank() ? null : value.strip();
     }
 
     /**
@@ -189,24 +276,6 @@ public class AiProviderFactory {
                 .anthropicClient(client)
                 .options(options)
                 .build();
-    }
-
-    // Configuration check methods
-    private boolean isOllamaConfigured() {
-        return systemSettingsDao.getSetting(AiSettingName.OLLAMA_API_URL)
-                        .filter(s -> !s.isBlank()).isPresent()
-            && systemSettingsDao.getSetting(AiSettingName.OLLAMA_MODEL_NAME)
-                        .filter(s -> !s.isBlank()).isPresent();
-    }
-
-    private boolean isOpenAiConfigured() {
-        return systemSettingsDao.getSetting(AiSettingName.OPENAI_API_KEY)
-                .filter(s -> !s.isBlank()).isPresent();
-    }
-
-    private boolean isAnthropicConfigured() {
-        return systemSettingsDao.getSetting(AiSettingName.ANTHROPIC_API_KEY)
-                .filter(s -> !s.isBlank()).isPresent();
     }
 
     private String buildConfigFingerprint() {

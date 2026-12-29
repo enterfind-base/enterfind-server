@@ -13,8 +13,8 @@ import enterfind.server.dao.DBAccess;
  *
  * <p><b>{@link #wipeDatabase()} is the isolation mechanism — do not add {@code @Transactional} to a
  * test class.</b> The wipe runs before every test method and covers every table, directly or by
- * {@code ON DELETE CASCADE} (only {@code item_treatment_results_content} relies on the cascade, from
- * {@code item_treatments}). Rollback-based isolation on top of that is not merely redundant, it
+ * {@code ON DELETE CASCADE} (only {@code item_treatment_results_content} and
+ * {@code chunk_embeddings} rely on the cascade, from {@code item_treatments}). Rollback-based isolation on top of that is not merely redundant, it
  * misleads and it bites:
  *
  * <ul>

@@ -17,16 +17,18 @@ Create a parent dataset, for example `tank/apps/enterfind`, and four children un
 
 | Dataset | Owner | Mode | Mounted at | Holds |
 |---|---|---|---|---|
-| `postgres` | `568:568` (the `apps` user) | `700` | `/var/lib/postgresql/data` | the database: the index, face data, settings |
+| `postgres` | `568:568` (the `apps` user) | `700` | `/var/lib/postgresql` | the database: the index, face data, vectors for semantic search, settings |
 | `logs` | `PUID:PGID` | `750` | `/app/logs` | Enterfind's log files |
-| `home` | `PUID:PGID` | `750` | `/home/enterfind` | downloaded vision models (`~/.enterfind/models`) |
+| `home` | `PUID:PGID` | `750` | `/home/enterfind` | downloaded models for vision treatments and semantic search (`~/.enterfind/models`) |
 | `secrets` (a folder is enough) | `root` | `711` | – | the database password and `.env` file, each readable only by its container's user |
 
 **Set the ACL type to POSIX when you create each dataset** (Dataset Preset *Generic*, then under Advanced: ACL Type *POSIX*, ACL Mode *Discard*). A dataset created under one shared over SMB inherits NFSv4 ACLs in `restricted` mode, and there PostgreSQL's start-up `chown` and `chmod` fail.
 
 Pick a dedicated TrueNAS user for the app process, for example `enterfind` with uid 3000, and use its uid as `PUID`. `PGID` is the group that may read your shares (next section).
 
-The `home` dataset matters when the container runs with dropped capabilities, as in the example below: the image's home folder belongs to uid 998, and without `CAP_DAC_OVERRIDE` the start-up script cannot hand it to `PUID`, so the vision treatments fail with *Failed to download the built-in model*. Mounting a dataset there also keeps the models across updates.
+To change `PUID` later, stop the app, give the `logs` dataset and everything in it to the new user (`chown -R`), then start it with the new `PUID`. Otherwise the app keeps running as the previous user, without a warning. The `home` dataset is handed over by itself.
+
+The `home` dataset matters when the container runs with dropped capabilities, as in the example below: the image's home folder belongs to uid 998, and without `CAP_DAC_OVERRIDE` the start-up script cannot hand it to `PUID`, so the vision treatments fail with *Failed to download the built-in model*, and the built-in model for semantic search can't be downloaded either. Mounting a dataset there also keeps the models across updates. Leave the dataset's **Exec** option on, as it is by default: semantic search unpacks a library there and loads it.
 
 ## Reading your shares
 
@@ -51,7 +53,7 @@ If Enterfind's datasets or your shares sit on an encrypted dataset that is locke
 TrueNAS keeps everything Docker owns in the `ix-apps` dataset, which is not encrypted: the app's YAML, the images, each container's writable layer and the Docker logs. So:
 
 - **No secrets in the YAML.** Use `env_file:` for Enterfind's settings (`DB_PASSWORD`, `ENTERFIND_ENCRYPTION_KEY`) and `POSTGRES_PASSWORD_FILE` for PostgreSQL, pointing into the `secrets` folder.
-- **`/tmp` in memory.** Treatments copy items to temporary files while they process them: the vision treatments and OCR up to 25 MB each, Content without a limit for some formats such as images. A `tmpfs` keeps those copies off the disk; its `size` is then the largest file Content can handle, and it counts against the container's memory limit. Give it `exec`: Docker mounts a tmpfs `noexec` by default, and ONNX Runtime, which runs object detection and the face treatments, loads its library from `/tmp`.
+- **`/tmp` in memory.** Treatments copy items to temporary files while they process them: the vision treatments and OCR up to 25 MB each, Content without a limit for some formats such as images. A `tmpfs` keeps those copies off the disk; its `size` is then the largest file Content can handle, and it counts against the container's memory limit. Give it `exec`: Docker mounts a tmpfs `noexec` by default, and ONNX Runtime, which runs object detection, the face treatments and the built-in model for semantic search, loads its library from `/tmp`.
 - **No Docker log for Enterfind.** `logging: driver: none` keeps its output out of `ix-apps`; the log files in `/app/logs` are on your dataset.
 
 ## Example
@@ -76,30 +78,82 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID]   # what the start-up script needs; the app itself runs with none
     security_opt: [no-new-privileges:true]
-    deploy: {resources: {limits: {memory: 3g}}}
+    deploy: {resources: {limits: {memory: 4g}}}   # includes /tmp; the built-in model for semantic search needs about 1 GB
     logging: {driver: none}
     restart: unless-stopped
 
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg18       # PostgreSQL 18 with pgvector, for semantic search
     user: "568:568"
     environment:
       POSTGRES_DB: enterfind
       POSTGRES_USER: enterfind
       POSTGRES_PASSWORD_FILE: /run/secrets/pg-password    # the same password as DB_PASSWORD
     volumes:
-      - /mnt/tank/apps/enterfind/postgres:/var/lib/postgresql/data
+      - /mnt/tank/apps/enterfind/postgres:/var/lib/postgresql
       - /mnt/tank/apps/enterfind/secrets/pg-password:/run/secrets/pg-password:ro
+    shm_size: 1gb
     restart: unless-stopped
 ```
 
 Make `secrets/pg-password` owned by `568:568` and `secrets/enterfind.env` by `root`, both mode `400`. Then open `http://<nas>:8080` and add a data source for each mounted share.
 
+**Is your app older than this example?** Then its database is PostgreSQL 16, in a dataset mounted at `/var/lib/postgresql/data`. Don't just change the image: PostgreSQL 18 can't open that data. Keep `postgres:16-alpine` and that path, with which everything but semantic search works, or [move the database](#moving-the-database-to-postgresql-18).
+
 ## Updates
 
 When a newer `latest` image is published, TrueNAS shows **Update available** on the app and raises an alert. *Update* pulls the image and recreates the containers. Compose itself never pulls an image it already has, so without that step the app keeps running the cached one.
 
-[Watchtower](installation.md#automatic-updates-watchtower) is not a good fit here: it needs the Docker socket, and it replaces containers behind TrueNAS's back. Read [Upgrading and rolling back](operations.md#upgrading-and-rolling-back) before updating; a snapshot of the `postgres` dataset taken just before is the quickest rollback.
+[Watchtower](installation.md#automatic-updates-watchtower) is not a good fit here: it needs the Docker socket, and it replaces containers behind TrueNAS's back. Read [Upgrading and rolling back](operations.md#upgrading-and-rolling-back) before updating; a snapshot of the database's dataset taken just before is the quickest rollback.
+
+## Moving the database to PostgreSQL 18
+
+[Semantic search](semantic-search.md) needs pgvector, which the `postgres:16-alpine` image of earlier versions of this page doesn't have. This is the TrueNAS version of [Moving a Compose installation to PostgreSQL 18](operations.md#moving-a-compose-installation-to-postgresql-18). TrueNAS manages the app's Compose file, so the new database is filled by a temporary container first, and the app is switched over afterwards. The data goes straight from the old database to the new one, without a dump file on disk.
+
+Enterfind is unavailable meanwhile, and you need free space for a second copy of the database. The old dataset isn't changed, so you can go back to it.
+
+1. **Update the app first**, so that it runs the current Enterfind version, and check that it works.
+
+2. **Create a dataset** `postgres18` next to `postgres`, with the same owner (`568:568`), mode (`700`) and ACL type (*POSIX*).
+
+3. **Copy the database**, in the TrueNAS shell as root (`sudo -i`). TrueNAS names the containers after the app; if yours isn't called `enterfind`, look the names up with `docker ps`.
+
+   ```sh
+   set -o pipefail
+   docker stop ix-enterfind-enterfind-1
+
+   docker run -d --name enterfind-pg18 --user 568:568 \
+     -e POSTGRES_DB=enterfind -e POSTGRES_USER=enterfind \
+     -e POSTGRES_PASSWORD_FILE=/run/secrets/pg-password \
+     -v /mnt/tank/apps/enterfind/secrets/pg-password:/run/secrets/pg-password:ro \
+     -v /mnt/tank/apps/enterfind/postgres18:/var/lib/postgresql \
+     pgvector/pgvector:pg18
+   until docker exec enterfind-pg18 pg_isready -h 127.0.0.1 -U enterfind; do sleep 1; done
+
+   docker exec ix-enterfind-postgres-1 pg_dump -U enterfind enterfind \
+     | docker exec -i enterfind-pg18 psql -q -U enterfind -d enterfind -v ON_ERROR_STOP=1 >/dev/null \
+     && echo COPIED
+   ```
+
+   Go on only if the last line says `COPIED`. If it doesn't, start the app again as it was (Apps → enterfind → Stop, then Start), remove the temporary container with `docker rm -f enterfind-pg18`, and empty the `postgres18` dataset before another try.
+
+4. **Remove the temporary container.** The database stays in the dataset:
+
+   ```sh
+   docker stop enterfind-pg18 && docker rm enterfind-pg18
+   ```
+
+5. **Edit the app** (Apps → enterfind → Edit) and change two lines of the `postgres` service. The path inside the container is a different one, too:
+
+   ```yaml
+       image: pgvector/pgvector:pg18
+       volumes:
+         - /mnt/tank/apps/enterfind/postgres18:/var/lib/postgresql
+   ```
+
+   Saving starts the app on the new database. Log in, check that your data sources are there, and continue with [Enable it](semantic-search.md#2-enable-it).
+
+To go back, undo the edit of step 5. Whatever changed since the move is then missing. Delete the old `postgres` dataset when you no longer need it, and include `postgres18` in your snapshot and replication tasks.
 
 ## Its own IP address and HTTPS
 
@@ -120,4 +174,4 @@ The [Traefik reference stack](installation.md#compose-traefik-reference-stack) s
 
 The TrueNAS UI shows each container's Docker log (Apps → enterfind → Logs); with `logging: none` Enterfind's is empty there, and its log is in the `logs` dataset as described in [Operations](operations.md#reading-the-logs).
 
-**See also:** [Installation](installation.md) · [Data Sources](datasources.md) · [Operations](operations.md) · [ARM Hardware Compatibility](arm-hardware.md)
+**See also:** [Installation](installation.md) · [Semantic Search](semantic-search.md) · [Data Sources](datasources.md) · [Operations](operations.md) · [ARM Hardware Compatibility](arm-hardware.md)

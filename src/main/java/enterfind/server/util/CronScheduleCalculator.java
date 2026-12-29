@@ -26,10 +26,11 @@ public class CronScheduleCalculator {
     /**
      * Determines if a datasource should be scanned now based on its cron pattern
      * and last execution time. Compares the next scheduled execution time with the current time.
-     * If lastScannedTime is null (never scanned), schedules from the beginning.
+     * If lastScannedTime is null, the next execution is always in the future and the result is false. For a
+     * datasource that was never scanned, pass its creation time.
      * 
      * @param cronPattern the cron expression (standard Unix 5-field format)
-     * @param lastScannedTime the last time this datasource was scanned, or null if never scanned
+     * @param lastScannedTime the last time this datasource was scanned, or its creation time if never scanned
      * @param currentTime the current time to use for calculations
      * @return true if the datasource should be scanned now (next execution is now or in the past), false otherwise
      * @throws InvalidArgumentException if the cron pattern is invalid

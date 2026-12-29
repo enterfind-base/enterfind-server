@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -171,6 +172,11 @@ public class FaceRecognitionTreatmentHandler implements TreatmentHandler {
     }
 
     @Override
+    public int maxAtOnce() {
+        return semaphore.getPermits();
+    }
+
+    @Override
     public boolean canProcess(Item item) {
         if (!TreatmentUtils.isSupportedImageExtension(TreatmentUtils.getFileExtension(item.getName()))) {
             return false;
@@ -180,6 +186,13 @@ public class FaceRecognitionTreatmentHandler implements TreatmentHandler {
             return false;
         }
         return true;
+    }
+
+    /** An embedding model is something only the operator can choose, so there may be none. */
+    @Override
+    public Optional<String> whyUnavailable() {
+        return modelService.isReady() ? Optional.empty()
+                : Optional.of("Face recognition requires an embedding model. Configure one in Settings first.");
     }
 
     @Override
@@ -409,11 +422,7 @@ public class FaceRecognitionTreatmentHandler implements TreatmentHandler {
                     model.modelHash(), model.outputDim(), model.preproc());
             translator.setPreproc(model.preproc());
             Path modelDir = TreatmentUtils.ensureModelCachedByHash(model.url(), model.modelHash());
-            Criteria<Image, float[]> criteria = Criteria.builder()
-                    .setTypes(Image.class, float[].class)
-                    .optModelPath(modelDir)
-                    .optModelName(TreatmentUtils.HASH_CACHED_MODEL_NAME)
-                    .optEngine("OnnxRuntime")
+            Criteria<Image, float[]> criteria = OnnxModels.criteria(Image.class, float[].class, modelDir)
                     .optTranslator(translator)
                     .build();
             embeddingModel = ModelZoo.loadModel(criteria);

@@ -7,7 +7,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Serializes the one-time initialization of DJL's model-zoo classes.
+ * Serializes the one-time initialization of DJL's model-zoo classes, and turns off the network requests
+ * DJL makes on its own ({@link #keepDjlOffTheNetwork}).
  *
  * <p>{@code DefaultModelZoo} extends {@code ModelZoo}, and {@code ModelZoo.<clinit>} constructs a
  * {@code DefaultModelZoo} while registering the default zoo provider. When two threads touch DJL
@@ -58,6 +59,7 @@ public class DjlBootstrap {
             if (initialized) {
                 return;
             }
+            keepDjlOffTheNetwork();
             try {
                 ClassLoader loader = DjlBootstrap.class.getClassLoader();
                 logger.info("Initializing DJL model zoo classes (one-time, single-threaded)...");
@@ -71,6 +73,23 @@ public class DjlBootstrap {
                 return;
             }
             initialized = true;
+        }
+    }
+
+    /**
+     * Enterfind promises that the only thing its built-in models fetch is the model. On its own, DJL
+     * 0.36.0 also sends the instance ID to its makers when running on AWS EC2, and on Linux with an
+     * NVIDIA GPU it downloads a CUDA build of the tokenizer library instead of using the CPU one in the
+     * jar. Environment variables of the same names still take precedence.
+     */
+    private static void keepDjlOffTheNetwork() {
+        setIfAbsent("OPT_OUT_TRACKING", "true");
+        setIfAbsent("RUST_FLAVOR", "cpu");
+    }
+
+    private static void setIfAbsent(String property, String value) {
+        if (System.getProperty(property) == null) {
+            System.setProperty(property, value);
         }
     }
 }

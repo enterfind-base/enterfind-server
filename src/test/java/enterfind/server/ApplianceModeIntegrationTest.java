@@ -77,4 +77,12 @@ public class ApplianceModeIntegrationTest extends BaseDatabaseTest {
             "Mutation data should not be present in the response"
         );
     }
+
+    @Test
+    void databaseMaintenance_isRefused_inApplianceMode() throws Exception {
+        JsonNode response = objectMapper.readTree(
+                graphQLClient.execute("mutation { runDatabaseMaintenance { status } }").getBody());
+
+        assertTrue(response.path("errors").path(0).path("message").asString().contains("appliance mode"));
+    }
 }

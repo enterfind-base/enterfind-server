@@ -18,7 +18,8 @@ This guide covers working *in the repository*. For running and maintaining a dep
 
 - **Environment:** Devcontainer (Ubuntu 24.04)
 - **Profile:** `alpha` (default)
-- **Database:** PostgreSQL running as a service in the devcontainer
+- **Database:** PostgreSQL 18 with pgvector, running as a service in the devcontainer. Both come from the
+  PostgreSQL project's apt repository, because Ubuntu 24.04 only ships 16
 - **Samba and MinIO:** running in the devcontainer for SMB and S3 testing
 - **No Docker Compose:** all services run directly in the devcontainer
 
@@ -139,6 +140,11 @@ mvn test
    - `ItemDao.java`: CRUD for items and folders
    - `DataSourceDao.java`: Data source management
    - `TreatmentDao.java`: Treatment configuration & item treatment operations
+   - `SearchDAO.java`: Keyword search. `matchingItems` is the one query for "items that match these
+     filters"; facets, attribute keys and semantic ranking build on it
+   - `ChunkEmbeddingDao.java`: Vectors and the semantic ranking. `SemanticSearchService` (in `service/`)
+     is the entry point for `searchMode: SEMANTIC`. `SearchMode.textTreatments` says which treatments each
+     mode depends on; `pendingDocuments` counts what they still have to do
    - `UserSettingsDao.java`: User settings persistence
    - `DBAccess.java`: Low-level JDBC operations wrapper
    - `Schema.java`: Database schema initialization and migrations
@@ -181,6 +187,12 @@ mvn test
      corresponding `create*Table` methods in `Schema.java`. User-facing behaviour is in
      `docs/treatment-face-detection.md` and `docs/treatment-face-recognition.md`.
 
+   **Embeddings use the built-in model or the AI provider's.** `SelectedTextEmbeddingModel` picks by the
+   settings; take a `snapshot()` of it for work that must not mix models. The settings that decide it change
+   only through `EmbeddingModelService`, because another model means every document is embedded again.
+   `AiProviderFactory.status(AiCapability)` says whether chat or embeddings are configured. Tests of provider
+   models use `FakeEmbeddingServer`.
+
 5. **Models** (`src/main/java/enterfind/server/model/`)
    - Domain models matching database tables
    - GraphQL input types in `model/input/`
@@ -195,6 +207,10 @@ DJL is present with the **ONNX Runtime engine only** (`ai.djl:api` + `ai.djl.onn
 
 The constraint this places on code here: **a translator must do its tensor work over `toFloatArray()` / `manager.create(...)`, never over NDArray ops.** `OrtNDArray` implements only a handful of ops and DJL silently delegates the rest to the default engine, so reaching for NDArray arithmetic re-introduces a need for libtorch — which costs a ~432 MB download and SIGILLs on pre-ARMv8.1 CPUs. The failure mode is a runtime crash on hardware you probably are not testing on, not a compile error.
 
+**Load every ONNX model through `OnnxModels.criteria`.** It limits ONNX Runtime's threads in a container that
+may use only some of the computer's CPUs (Proxmox `cores`, Docker `--cpus`). Without that, models run 2.5 to
+4 times slower there, with `pthread_setaffinity_np failed` in the log as the sign.
+
 For which ARM hardware the image targets, see `docs/arm-hardware.md`.
 
 ## Database Schema
@@ -206,7 +222,8 @@ Schema creation and migrations live in `Schema.java`, run from `initializeSchema
 **DATA_SOURCES**
 - Primary key: `id` (VARCHAR(16))
 - Fields: `name`, `type`, `config` (JSONB), `cron_pattern`, `status`, `date_last_scanned`
-- Status: IDLE, SCANNING, PROCESSING
+- Status: IDLE, SCANNING, PROCESSING (no scan, but an item is INPROGRESS or could be claimed). `TreatmentProcessorScheduler` updates
+  PROCESSING every 10 seconds; alpha has no scheduler and never uses it
 
 **ITEMS**
 - Primary key: `id` (VARCHAR(16))
@@ -222,10 +239,12 @@ Schema creation and migrations live in `Schema.java`, run from `initializeSchema
 
 **DATASOURCE_TREATMENTS**
 - Links treatments to data sources: NAME_AND_PATH, CONTENT, OCR, OBJECT_DETECTION, FACE_DETECTION,
-  FACE_RECOGNITION (the full list is the `Treatments` enum)
+  FACE_RECOGNITION, EMBEDDINGS (the full list is the `Treatments` enum)
 - Fields: `id`, `datasource_id`, `treatment`, `config` (JSONB)
-- **FACE_RECOGNITION depends on FACE_DETECTION**: adding it auto-enables detection, removing detection
-  removes recognition, and its rows are only claimable once the same item's detection row is DONE
+- **Dependencies between treatments** are declared on the `Treatments` enum (`TreatmentDependency`), and
+  `TreatmentDao` derives auto-enabling, removal, the claim conditions and re-running from them.
+  FACE_RECOGNITION waits for FACE_DETECTION to be DONE; EMBEDDINGS waits until neither CONTENT nor OCR
+  has work left for the item
 
 **ITEM_TREATMENTS**
 - Tracks treatment execution status per item
@@ -312,7 +331,7 @@ root-level branch throws rather than merely failing to match.
    - Deletes items/folders no longer in source
 3. **Orphan Cleanup**: Removes items/folders whose parent path no longer exists
 4. **Treatment Creation**: Creates item_treatments for new items
-5. **Status Update**: Sets status to IDLE, updates last_scanned timestamp
+5. **Status Update**: Sets status to IDLE, or PROCESSING if there are items to process (not in alpha); updates last_scanned timestamp
 
 A folder that fails to list keeps its subtree indexed and is retried next scan — it is never read as
 "empty, therefore deleted" — and increments `FOLDERS.scan_failure_count`. The scan **root** is
@@ -331,15 +350,20 @@ last-scanned update, so a stale `dateLastScanned` is the operator-visible signal
 2. Claims item_treatments in a pending status (NEW, UPDATED or FAILED)
 3. Executes corresponding TreatmentHandler
 4. Stores results in item_treatment_results (or ..._CONTENT for document text)
-5. Updates status to **DONE** or FAILED
+5. Updates status to **DONE** or FAILED. If the row's version has moved meanwhile (new input, or the item
+   was deleted), nothing is saved
+
+`ItemTimeLimit` interrupts a treatment after 10 minutes on one item; the scheduler enforces it, so not in
+alpha.
 
 Startup repairs crash leftovers: `Schema.resetStuckDataSources()` moves data sources from SCANNING
 back to IDLE and item treatments from INPROGRESS to FAILED, logging both at WARN with counts.
 
 ### Parallel Execution
 - Scanner uses ForkJoinPool with parallelism = `CPUs - 2`
-- TreatmentProcessor uses a configurable concurrent semaphore, with per-treatment-type caps for the
-  heavy handlers (OCR and the ONNX ones) — defaults set in `Schema.createSettings()`
+- `TreatmentProcessorScheduler` starts up to `ConcurrentTreatmentProcessors` threads every 10 seconds; each
+  works until `processTreatments()` returns 0. A heavy handler limits itself with `maxAtOnce()`, and no more
+  items than that are claimed. Defaults are set in `Schema.createSettings()`
 - Database operations are thread-safe via DBAccess connection pooling
 
 ## Testing Conventions
@@ -410,6 +434,10 @@ re-run.
 mvn test                          # All tests
 mvn test -Dtest=ScannerIntegrationTest  # Specific test
 ```
+
+`mvn test` doesn't cover the Docker image. After a change to `Dockerfile`, `entrypoint.sh` or the home folder's volume,
+run `src/test/docker/home-volume-test.sh` where Docker is, so not in the devcontainer. It builds the image from
+`target/enterfind-server.jar`, starts it from `docker-compose.minimal.yml`, and removes everything again.
 
 ### UI testing with a headless browser
 
@@ -496,7 +524,17 @@ failure. A payload ending in `//` cannot be a file or folder name; close the cal
 - **Reset between runs** with the clean-server step above. Leftover users make every later page
   redirect to login, and leftover sources change result counts.
 
+**Comparing two versions side by side.** Instead of `git stash`, unpack `git archive master` and a copy of
+the working tree outside the repo, `mvn compile` both, and run each on its own port and its own new
+database (`--server.port`, `--spring.datasource.url`; as superuser, `CREATE EXTENSION vector` in it).
+Both versions can then run the same script at once. Copying static files into that copy's
+`target/classes/static` shows them without a restart.
+
 **Selectors that are not obvious:**
+- The Semantic checkbox (`#semanticSearch`) is hidden until semantic search is ready.
+- On the item page, a semantic match is a `mark[data-matched-chunk]`; it appears after the text does.
+- A click in the middle of a semantic result expands its chunk; click `.result-title` to open the item.
+- The `page` parameter in the search page's URL starts at 0.
 - The search page is `index.html`; there is no `search.html`.
 - Tom Select does not add its options to the underlying `<select>`; open `.ts-control` and read
   `.ts-dropdown .option[data-value]`.
@@ -580,10 +618,14 @@ public class MyTreatmentHandler implements TreatmentHandler {
                                  DataSourceInterface dataSource, String treatmentName) {
         List<TreatmentResult> results = new ArrayList<>();
         // ... extract, then hand the results back
-        return new TreatmentOutput(results);
+        return TreatmentOutput.of(results);
     }
 }
 ```
+   If the treatment needs something that can be missing or break (a model, an extension), implement
+   `whyUnavailable()` and `isOutage(Throwable)`, so that its items wait instead of using up their
+   failure count. If only so many items can be processed at once, implement `maxAtOnce()`.
+
    Also implement `canProcess(Item)` if the treatment only applies to some items — it is consulted at
    scan time so no item_treatments row is created for items the handler would skip anyway.
 
@@ -634,6 +676,11 @@ if (ts != null) {
 4. **Give every ORDER BY a tiebreaker.** Items scanned together share a `time_modified`, so ordering
    on it alone lets pagination drop and repeat rows across pages.
 
+5. **Change many rows with `DBAccess.updateInBatches`.** Statements are cancelled after 30 seconds, and a
+   delete cascades: one item can take hundreds of rows with it. In a transaction all batches belong to it;
+   otherwise each is committed on its own, so running the operation again must finish the job. `FailingRow`
+   stops an operation between batches in a test.
+
 ### Adding GraphQL Queries
 
 1. **Update schema** in `src/main/resources/graphql/schema.graphqls`
@@ -681,6 +728,6 @@ and the place to read before writing an example query rather than guessing argum
 
 - Spring Boot: 4.1.0
 - Java: 25 (Temurin/Adoptium)
-- PostgreSQL: local development uses the devcontainer's PostgreSQL service
+- PostgreSQL: 18 in the devcontainer, with pgvector
 - GraphQL: spring-boot-starter-graphql
 - Maven: Latest (in devcontainer)

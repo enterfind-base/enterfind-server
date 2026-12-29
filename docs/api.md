@@ -69,12 +69,15 @@ query {
 
 Add structured filters with `searchConditions`, scope with `folder` or `name`. A condition is `{ name: "<key>", operation: EQUAL, value: "…" }`; the operations are `LESS`, `GREATER`, `EQUAL`, `NOT_EQUAL`, `LIKE`, `NOT_LIKE`. See [Search](search.md) for the concepts.
 
+To find documents by meaning, pass `searchMode: SEMANTIC` and a description as the `searchString`. The result is the closest documents, at most 100, each with a `score` and a `matchedChunk`, the part of its text that fits best. Something nearly always comes back, so judge by `matchedChunk`. While semantic search isn't set up, the call returns an error that says why. See [Using it from the API](semantic-search.md#using-it-from-the-api).
+
 ### Discover what's searchable
 
 - `standardFields` — the intrinsic field names every item has.
 - `itemAttributeKeys` — all attribute keys in the corpus.
 - `availableItemAttributeKeys(...)` — keys available given a search you've started, for building a filter against what's actually present.
 - `getFacets(key: "…", …)` — the distribution of one attribute key across a result set (one key per call).
+- `pendingDocuments(searchMode: …)` — how many documents a search may miss because their text is still being processed.
 
 See [Item Attributes](item-attributes.md) for the concepts behind these.
 
@@ -89,7 +92,7 @@ See [Item Attributes](item-attributes.md) for the concepts behind these.
 - `createLocalFileSystemDataSource`, `createRemoteFileSystemDataSource`, `createS3BucketDataSource` — create each source type; matching `update…` mutations edit them.
 - `testDataSource(...)` — verify connectivity and preview visible files/folders before scanning.
 - `scanDataSource(...)` — trigger a scan; `dataSourceStats(...)` (and the `dataSourceStatsUpdates` subscription) report progress.
-- `clearDataSourceData(...)` / `deleteDataSource(...)` — reset or remove a source.
+- `clearDataSourceData(...)` / `deleteDataSource(...)` — reset or remove a source. Both work through the items in batches, so on a large source they take a while; after an interruption, call them again to finish. Clearing is refused while the source is being scanned.
 
 ### Manage treatments
 
@@ -107,6 +110,12 @@ See [Item Attributes](item-attributes.md) for the concepts behind these.
 - `deleteItem(...)` — remove a specific item.
 
 External pipelines can also push documents into Enterfind through the API, so files produced elsewhere are treated and searched alongside filesystem-sourced content. This is what makes Enterfind an indexing engine you can build on, not just an indexer of file shares.
+
+### The instance itself
+
+- `about { name version }` — which Enterfind is running.
+- `about { database { version extensions { name status version } } }` — the PostgreSQL version, and whether the extensions Enterfind uses are switched on, available, or not installed. `about` needs no login, so anyone who can reach the API can read this.
+- `runDatabaseMaintenance` — run `VACUUM ANALYZE` now (administrators only). It returns at once; follow it in `about { database { maintenance { status dateStarted durationSeconds } } }`.
 
 ## A note on capabilities and level
 

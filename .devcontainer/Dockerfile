@@ -27,9 +27,6 @@ RUN apt-get update && apt-get upgrade -y && \
     git \
     sudo \
     ca-certificates \
-    postgresql-client \
-    postgresql \
-    postgresql-contrib \
     samba \
     samba-common \
     tesseract-ocr \
@@ -63,6 +60,15 @@ RUN wget -O - https://packages.adoptium.net/artifactory/api/gpg/key/public | tee
 # Update package list with new repository and install Java 25 and Maven
 RUN apt-get update && \
     apt-get install -y temurin-25-jdk maven && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install PostgreSQL 18 and pgvector from the PostgreSQL project's repository, because Ubuntu 24.04 only
+# ships PostgreSQL 16. 18 is what new Enterfind installs use. Creates the cluster 18/main on port 5432.
+RUN wget -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc | tee /etc/apt/keyrings/postgresql.asc && \
+    CODENAME=$(awk -F= '/^VERSION_CODENAME/{print$2}' /etc/os-release) && \
+    echo "deb [signed-by=/etc/apt/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt $CODENAME-pgdg main" | tee /etc/apt/sources.list.d/postgresql.list && \
+    apt-get update && \
+    apt-get install -y postgresql-18 postgresql-18-pgvector && \
     rm -rf /var/lib/apt/lists/*
 
 # Create arch-agnostic JAVA_HOME symlink (works for amd64, arm64, etc.)

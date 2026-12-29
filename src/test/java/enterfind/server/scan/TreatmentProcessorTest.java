@@ -179,7 +179,19 @@ public class TreatmentProcessorTest extends BaseDatabaseTest {
         assertThat(reprocessedItemTreatment.get().getStatus()).isEqualTo(ItemTreatmentStatus.DONE);
     }
 
+    /** An updated file whose first try fails still has the results of its previous version. */
+    @Test
+    void retryingAFailedItemReplacesItsOldResults() {
+        treatmentProcessor.processTreatments();
+        List<String> keys = treatmentDao.getItemTreatmentResults(testItemTreatmentId).stream()
+            .map(ItemTreatmentResult::getKey).toList();
+        dbAccess.update("UPDATE ITEM_TREATMENTS SET status = 'FAILED', failure_count = 1 WHERE id = ?",
+            testItemTreatmentId);
 
+        treatmentProcessor.processTreatments();
 
-   
+        assertThat(treatmentDao.getItemTreatmentResults(testItemTreatmentId))
+            .extracting(ItemTreatmentResult::getKey)
+            .containsExactlyInAnyOrderElementsOf(keys);
+    }
 }

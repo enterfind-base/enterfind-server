@@ -9,6 +9,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -26,12 +28,14 @@ import enterfind.server.BaseDatabaseTest;
 import enterfind.server.dao.ItemDao;
 import enterfind.server.dao.ItemPreviewDao;
 import enterfind.server.dao.TreatmentDao;
+import enterfind.server.exception.SystemIssueException;
 import enterfind.server.model.DataSourceInterface;
 import enterfind.server.model.DataSourceType;
 import enterfind.server.model.ItemPreview;
 import enterfind.server.model.ItemPreviewStatus;
 import enterfind.server.model.ItemTreatment;
 import enterfind.server.model.ItemTreatmentStatus;
+import enterfind.server.model.ItemTreatmentWithDetails;
 
 /**
  * Abstract integration tests for the UploadController (PUT / DELETE).
@@ -44,6 +48,8 @@ import enterfind.server.model.ItemTreatmentStatus;
  */
 @AutoConfigureTestRestTemplate
 public abstract class AbstractUploadIntegrationTest extends BaseDatabaseTest {
+
+    private static final int MAX_FAILURES = 4;
 
     // -----------------------------------------------------------------------
     // Shared Spring-injected beans (populated from concrete class context)
@@ -231,6 +237,139 @@ public abstract class AbstractUploadIntegrationTest extends BaseDatabaseTest {
 
         // Storage: new content visible
         assertThat(readFromStorage(null, "overwrite.txt")).isEqualTo(second);
+    }
+
+    /** The new content may well work, so the failures of the old one must not count against it. */
+    @Test
+    void anItemThatFailedForGoodIsTriedAgainOnceItIsOverwritten() {
+        doPut(uploadUrl("broken.txt"), "first version".getBytes(StandardCharsets.UTF_8));
+        Item item = itemDao.findItemByDatasourceAndPath(datasourceId(), null, "broken.txt").orElseThrow();
+        String itemTreatmentId = treatmentDao.getItemTreatmentsByItem(item.getId()).getFirst().getId();
+        for (int i = 0; i < MAX_FAILURES; i++) {
+            int version = treatmentDao.getItemTreatmentById(itemTreatmentId).orElseThrow().getVersion();
+            treatmentDao.updateItemTreatmentStatus(itemTreatmentId, ItemTreatmentStatus.FAILED, version);
+        }
+        assertThat(claimable()).as("it has failed for good").isEmpty();
+        assertThat(treatmentDao.countPendingItems(List.of(Treatments.NAME_AND_PATH))).isZero();
+
+        ResponseEntity<Void> resp = doPut(uploadUrl("broken.txt"), "second version".getBytes(StandardCharsets.UTF_8));
+
+        assertThat(resp.getStatusCode().value()).isEqualTo(201);
+        assertThat(treatmentDao.getItemTreatmentById(itemTreatmentId).orElseThrow().getStatus())
+            .isEqualTo(ItemTreatmentStatus.UPDATED);
+        assertThat(treatmentDao.countPendingItems(List.of(Treatments.NAME_AND_PATH))).isOne();
+        assertThat(claimable()).as("what counts as pending can be claimed").containsExactly(itemTreatmentId);
+    }
+
+    private List<String> claimable() {
+        return treatmentDao.getItemTreatmentsReadyForProcessing(100, MAX_FAILURES, Set.of()).stream()
+            .map(ItemTreatmentWithDetails::getItemTreatmentId).toList();
+    }
+
+    // -----------------------------------------------------------------------
+    // The file is written before the database learns about it
+    // -----------------------------------------------------------------------
+
+    /** The real provider, except that writing a file runs the given action instead. */
+    private void onWrite(Runnable action) {
+        DataProviderInterface real = providerForDs();
+        DataSourceType.registerProviderForTesting(datasourceId(), new DataProviderInterface() {
+            @Override
+            public List<Item> getItems(String path) {
+                return real.getItems(path);
+            }
+
+            @Override
+            public List<Folder> getFolders(String path) {
+                return real.getFolders(path);
+            }
+
+            @Override
+            public InputStream getInputStream(Item item) {
+                return real.getInputStream(item);
+            }
+
+            @Override
+            public void writeFile(Item item, InputStream data) {
+                action.run();
+            }
+
+            @Override
+            public void deleteFile(Item item) {
+                real.deleteFile(item);
+            }
+
+            @Override
+            public void shutdown() {
+                real.shutdown();
+            }
+        });
+    }
+
+    private void failOnWrite() {
+        onWrite(() -> {
+            throw new SystemIssueException("Simulated write failure");
+        });
+    }
+
+    @Test
+    void failedWriteOfNewFile_leavesNoItem() {
+        failOnWrite();
+
+        ResponseEntity<Void> resp = doPut(uploadUrl("failed.txt"), "never stored".getBytes(StandardCharsets.UTF_8));
+
+        assertThat(resp.getStatusCode().value()).isEqualTo(500);
+        assertThat(itemDao.findItemsByDatasource(datasourceId())).isEmpty();
+    }
+
+    @Test
+    void failedOverwrite_leavesItemAndTreatmentsAsTheyWere() {
+        doPut(uploadUrl("kept.txt"), "first version".getBytes(StandardCharsets.UTF_8));
+        Item before = itemDao.findItemByDatasourceAndPath(datasourceId(), null, "kept.txt").orElseThrow();
+        ItemTreatment treatmentBefore = treatmentDao.getItemTreatmentsByItem(before.getId()).getFirst();
+        failOnWrite();
+
+        ResponseEntity<Void> resp = doPut(uploadUrl("kept.txt"),
+            "second version, which is never stored".getBytes(StandardCharsets.UTF_8));
+
+        assertThat(resp.getStatusCode().value()).isEqualTo(500);
+        Item after = itemDao.findItemByDatasourceAndPath(datasourceId(), null, "kept.txt").orElseThrow();
+        assertThat(after.getSizeBytes()).isEqualTo(before.getSizeBytes());
+        assertThat(after.getTimeModified()).isEqualTo(before.getTimeModified());
+        ItemTreatment treatmentAfter = treatmentDao.getItemTreatmentsByItem(before.getId()).getFirst();
+        assertThat(treatmentAfter.getStatus()).isEqualTo(treatmentBefore.getStatus());
+        assertThat(treatmentAfter.getVersion()).isEqualTo(treatmentBefore.getVersion());
+    }
+
+    @Test
+    void newFileIsNotQueuedWhileItIsBeingWritten() {
+        AtomicReference<List<Item>> itemsDuringWrite = new AtomicReference<>();
+        onWrite(() -> itemsDuringWrite.set(itemDao.findItemsByDatasource(datasourceId())));
+
+        ResponseEntity<Void> resp = doPut(uploadUrl("slow.txt"), "slow".getBytes(StandardCharsets.UTF_8));
+
+        assertThat(resp.getStatusCode().value()).isEqualTo(201);
+        assertThat(itemsDuringWrite.get()).isEmpty();
+        assertThat(itemDao.findItemsByDatasource(datasourceId())).hasSize(1);
+    }
+
+    @Test
+    void itemThatAppearsDuringTheWriteIsUpdated() {
+        // A scan can find the file before the upload has finished.
+        onWrite(() -> {
+            Item scanned = new Item();
+            scanned.setName("race.txt");
+            scanned.setDatasourceId(datasourceId());
+            scanned.setSizeBytes(1L);
+            itemDao.createItem(scanned);
+        });
+        byte[] content = "complete content".getBytes(StandardCharsets.UTF_8);
+
+        ResponseEntity<Void> resp = doPut(uploadUrl("race.txt"), content);
+
+        assertThat(resp.getStatusCode().value()).isEqualTo(201);
+        assertThat(itemDao.findItemsByDatasource(datasourceId()))
+            .extracting(Item::getSizeBytes).containsExactly((long) content.length);
     }
 
     @Test

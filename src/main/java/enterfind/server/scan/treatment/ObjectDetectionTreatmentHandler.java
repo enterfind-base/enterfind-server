@@ -142,18 +142,15 @@ public class ObjectDetectionTreatmentHandler implements TreatmentHandler {
                     // The YOLOX path resolves at runtime (the .onnx is downloaded on first use),
                     // so the Criteria is built here rather than in a static field.
                     Path modelDir = TreatmentUtils.ensureModelCachedByHash(YOLOX_MODEL_URL, YOLOX_MODEL_SHA256);
-                    Criteria<Image, DetectedObjects> criteria = Criteria.builder()
-                            .setTypes(Image.class, DetectedObjects.class)
-                            .optModelPath(modelDir)
-                            .optModelName(TreatmentUtils.HASH_CACHED_MODEL_NAME)
-                            .optEngine("OnnxRuntime")
+                    Criteria<Image, DetectedObjects> criteria = OnnxModels
+                            .criteria(Image.class, DetectedObjects.class, modelDir)
                             // YoloXTranslator does its own pure-Java pre/post-processing and NMS
                             // (no NDArray-op fallback engine); the builder only supplies the class
                             // synset and the confidence threshold it reads.
                             .optTranslator(new YoloXTranslator(
                                     YoloV5Translator.builder()
                                             .optSynset(loadCocoSynset())
-                                            .optThreshold(0.25f)))
+                                            .optThreshold(0.5f)))
                             .build();
                     cachedModel = ModelZoo.loadModel(criteria);
                     logger.info("Object detection model loaded successfully");
@@ -185,6 +182,11 @@ public class ObjectDetectionTreatmentHandler implements TreatmentHandler {
             }
             return classes;
         }
+    }
+
+    @Override
+    public int maxAtOnce() {
+        return semaphore.getPermits();
     }
 
     @Override

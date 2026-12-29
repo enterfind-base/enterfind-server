@@ -3,6 +3,8 @@ package enterfind.server.model;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import enterfind.server.dao.SearchMode;
+import enterfind.server.dao.SearchSortField;
 import enterfind.server.dao.SortDirection;
 
 /**
@@ -16,6 +18,8 @@ public record SavedQuery(
     String name,
     String searchString,
     List<SearchCondition> queryConditions,
+    SearchMode searchMode,
+    SearchSortField sortBy,
     SortDirection sortDirection,
     LocalDateTime dateCreated
 ) {

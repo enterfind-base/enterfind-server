@@ -85,6 +85,92 @@ export async function getAiProvider() {
 }
 
 
+const SEMANTIC_STATUS_FIELDS = '{ status detail }';
+
+/**
+ * Whether semantic search can be used, and why not.
+ * @returns {Promise<{status, detail}>}
+ */
+export async function getSemanticSearchStatus() {
+    const query = `
+        query GetSemanticSearchStatus($token: String) {
+            semanticSearchStatus(token: $token) ${SEMANTIC_STATUS_FIELDS}
+        }
+    `;
+    const data = await graphqlRequest(query);
+    return data.semanticSearchStatus;
+}
+
+/**
+ * How many documents a search may miss because their text is still being processed.
+ * @param {string} searchMode - 'KEYWORD' or 'SEMANTIC'
+ * @returns {Promise<number>}
+ */
+export async function getPendingDocuments(searchMode) {
+    const query = `
+        query GetPendingDocuments($token: String, $searchMode: SearchMode) {
+            pendingDocuments(token: $token, searchMode: $searchMode)
+        }
+    `;
+    const data = await graphqlRequest(query, { searchMode });
+    return data.pendingDocuments;
+}
+
+/** Enable semantic search, or retry a failed model download. Admin only. Returns the new status. */
+export async function enableSemanticSearch() {
+    const mutation = `
+        mutation EnableSemanticSearch($token: String) {
+            enableSemanticSearch(token: $token) ${SEMANTIC_STATUS_FIELDS}
+        }
+    `;
+    const data = await graphqlRequest(mutation);
+    return data.enableSemanticSearch;
+}
+
+/** Look for pgvector again. Admin only. Returns the new status. */
+export async function checkSemanticSearch() {
+    const mutation = `
+        mutation CheckSemanticSearch($token: String) {
+            checkSemanticSearch(token: $token) ${SEMANTIC_STATUS_FIELDS}
+        }
+    `;
+    const data = await graphqlRequest(mutation);
+    return data.checkSemanticSearch;
+}
+
+/**
+ * What the AI settings allow. CONFIGURED means the settings are complete, not that the provider answers.
+ * @returns {Promise<{chat: string, embeddings: string}>}
+ */
+export async function getAiCapabilities() {
+    const query = `
+        query GetAiCapabilities($token: String) {
+            aiCapabilities(token: $token) { chat embeddings }
+        }
+    `;
+    const data = await graphqlRequest(query);
+    return data.aiCapabilities;
+}
+
+/**
+ * Choose the AI provider and its embedding model. A change of model is only reported unless confirmed.
+ * @param {string} provider - NONE, OLLAMA, OPENAI or ANTHROPIC
+ * @param {object} change - modelName and queryPrefix, either left out to keep it; confirmed
+ * @returns {Promise<{applied, documents, modelName, queryPrefix, textSentTo, storage}>}
+ */
+export async function changeEmbeddingModel(provider, { modelName, queryPrefix, confirmed = false } = {}) {
+    const mutation = `
+        mutation ChangeEmbeddingModel($token: String, $provider: AiProvider!, $modelName: String, $queryPrefix: String, $confirmed: Boolean) {
+            changeEmbeddingModel(token: $token, provider: $provider, modelName: $modelName, queryPrefix: $queryPrefix, confirmed: $confirmed) {
+                applied documents modelName queryPrefix textSentTo
+                storage { dimensions bytesPerMillionChunks bytesForStoredChunks searchCost fitsInRow }
+            }
+        }
+    `;
+    const data = await graphqlRequest(mutation, { provider, modelName, queryPrefix, confirmed });
+    return data.changeEmbeddingModel;
+}
+
 /**
  * Get the instance-global face embedding model status.
  * @returns {Promise<{mode, url, outputDim, enabledDatasourceCount, threshold, derivedThreshold}>}
@@ -305,6 +391,8 @@ export function getServerTimezone() {
  * @param {number} params.skip - Number of results to skip
  * @param {number} params.howmany - Number of results to return
  * @param {string} params.sortDirection - Sort direction: 'ASC' or 'DESC' (default: DESC for newest first)
+ * @param {string} params.searchMode - 'SEMANTIC' to search by meaning; leave out for keyword search
+ * @param {string} params.sortBy - Semantic search only: 'RELEVANCE' or 'MODIFIED'
  * @param {boolean} params.includeFaces - Also fetch each item's detected faces (index + label).
  *        Off by default: it is a per-item lookup, and only the single-item view needs it — a result
  *        page of 20 would pay for it 20 times over for nothing.
@@ -313,11 +401,12 @@ export function getServerTimezone() {
  * Note: The 'folder' parameter matches against the full path as a substring.
  * To match individual path components, use searchConditions with name='path'.
  */
-export async function searchItems({ searchString, searchConditions = [], name, folder, skip = 0, howmany = 20, sortDirection = 'DESC', includeFaces = false }) {
+export async function searchItems({ searchString, searchConditions = [], name, folder, skip = 0, howmany = 20, sortDirection = 'DESC', includeFaces = false, searchMode, sortBy }) {
     const facesField = includeFaces ? 'faces { faceIndex label }' : '';
+    const semanticFields = searchMode === 'SEMANTIC' ? 'score matchedChunk' : '';
     const query = `
-        query Search($token: String, $searchConditions: [SearchConditionInput!], $name: String, $folder: String, $searchString: String, $skip: Int, $howmany: Int, $sortDirection: SortDirection) {
-            search(token: $token, searchConditions: $searchConditions, name: $name, folder: $folder, searchString: $searchString, skip: $skip, howmany: $howmany, sortDirection: $sortDirection) {
+        query Search($token: String, $searchConditions: [SearchConditionInput!], $name: String, $folder: String, $searchString: String, $skip: Int, $howmany: Int, $sortDirection: SortDirection, $searchMode: SearchMode, $sortBy: SearchSortField) {
+            search(token: $token, searchConditions: $searchConditions, name: $name, folder: $folder, searchString: $searchString, skip: $skip, howmany: $howmany, sortDirection: $sortDirection, searchMode: $searchMode, sortBy: $sortBy) {
                 searchConditions {
                     name
                     operation
@@ -340,12 +429,13 @@ export async function searchItems({ searchString, searchConditions = [], name, f
                     dateCreated
                     dateModified
                     ${facesField}
+                    ${semanticFields}
                 }
             }
         }
     `;
 
-    const data = await graphqlRequest(query, { searchConditions, name, folder, searchString, skip, howmany, sortDirection });
+    const data = await graphqlRequest(query, { searchConditions, name, folder, searchString, skip, howmany, sortDirection, searchMode, sortBy });
     return data.search;
 }
 
@@ -358,19 +448,20 @@ export async function searchItems({ searchString, searchConditions = [], name, f
  * @param {string} params.name - Filter by item name
  * @param {string} params.folder - Filter by folder path
  * @param {string} params.searchString - Free text search
+ * @param {string} params.searchMode - As for searchItems
  * @returns {Promise<Array>} - List of facet values with counts
  */
-export async function getFacets(key, { searchConditions = [], name, folder, searchString } = {}) {
+export async function getFacets(key, { searchConditions = [], name, folder, searchString, searchMode } = {}) {
     const query = `
-        query GetFacets($token: String, $key: String!, $searchConditions: [SearchConditionInput!], $name: String, $folder: String, $searchString: String) {
-            getFacets(token: $token, key: $key, searchConditions: $searchConditions, name: $name, folder: $folder, searchString: $searchString) {
+        query GetFacets($token: String, $key: String!, $searchConditions: [SearchConditionInput!], $name: String, $folder: String, $searchString: String, $searchMode: SearchMode) {
+            getFacets(token: $token, key: $key, searchConditions: $searchConditions, name: $name, folder: $folder, searchString: $searchString, searchMode: $searchMode) {
                 value
                 count
             }
         }
     `;
 
-    const data = await graphqlRequest(query, { key, searchConditions, name, folder, searchString });
+    const data = await graphqlRequest(query, { key, searchConditions, name, folder, searchString, searchMode });
     return data.getFacets;
 }
 
@@ -397,16 +488,17 @@ export async function getItemAttributeKeys() {
  * @param {string} params.name - Filter by item name
  * @param {string} params.folder - Filter by folder path
  * @param {string} params.searchString - Free text search
+ * @param {string} params.searchMode - As for searchItems
  * @returns {Promise<Array<string>>} - List of available keys for matching items
  */
-export async function getAvailableItemAttributeKeys({ searchConditions = [], name, folder, searchString } = {}) {
+export async function getAvailableItemAttributeKeys({ searchConditions = [], name, folder, searchString, searchMode } = {}) {
     const query = `
-        query GetAvailableItemAttributeKeys($token: String, $searchConditions: [SearchConditionInput!], $name: String, $folder: String, $searchString: String) {
-            availableItemAttributeKeys(token: $token, searchConditions: $searchConditions, name: $name, folder: $folder, searchString: $searchString)
+        query GetAvailableItemAttributeKeys($token: String, $searchConditions: [SearchConditionInput!], $name: String, $folder: String, $searchString: String, $searchMode: SearchMode) {
+            availableItemAttributeKeys(token: $token, searchConditions: $searchConditions, name: $name, folder: $folder, searchString: $searchString, searchMode: $searchMode)
         }
     `;
 
-    const data = await graphqlRequest(query, { searchConditions, name, folder, searchString });
+    const data = await graphqlRequest(query, { searchConditions, name, folder, searchString, searchMode });
     return data.availableItemAttributeKeys;
 }
 
@@ -857,6 +949,7 @@ export async function getDataSourceStats(name, type) {
                     status
                     count
                 }
+                semanticSearchDocuments { done pending }
             }
         }
     `;
@@ -1008,6 +1101,7 @@ export function subscribeToDataSourceStats(name, type, intervalSeconds = 2, onUp
                     status
                     count
                 }
+                semanticSearchDocuments { done pending }
                 dataSourceStatus
                 dateLastScanned
             }
@@ -1040,6 +1134,51 @@ export async function getAbout() {
 
     const data = await graphqlRequest(query);
     return data.about;
+}
+
+const DATABASE_MAINTENANCE_FIELDS = '{ status dateStarted durationSeconds error(token: $token) }';
+
+/**
+ * Get the PostgreSQL version, the state of the extensions Enterfind uses, and the latest maintenance
+ * @returns {Promise<object>} - version, extensions and maintenance
+ */
+export async function getDatabaseInfo() {
+    const query = `
+        query DatabaseInfo($token: String) {
+            about {
+                database {
+                    version
+                    extensions { name purpose required status version }
+                    maintenance ${DATABASE_MAINTENANCE_FIELDS}
+                }
+            }
+        }
+    `;
+
+    const data = await graphqlRequest(query);
+    return data.about.database;
+}
+
+/** The latest run of the database maintenance. */
+export async function getDatabaseMaintenance() {
+    const query = `
+        query DatabaseMaintenance($token: String) {
+            about { database { maintenance ${DATABASE_MAINTENANCE_FIELDS} } }
+        }
+    `;
+    const data = await graphqlRequest(query);
+    return data.about.database.maintenance;
+}
+
+/** Start the database maintenance, or join the run in progress. Admin only. Returns its state at once. */
+export async function runDatabaseMaintenance() {
+    const mutation = `
+        mutation RunDatabaseMaintenance($token: String) {
+            runDatabaseMaintenance(token: $token) ${DATABASE_MAINTENANCE_FIELDS}
+        }
+    `;
+    const data = await graphqlRequest(mutation);
+    return data.runDatabaseMaintenance;
 }
 
 /**
@@ -1078,13 +1217,12 @@ export async function testDataSource(name, type) {
 }
 
 /**
- * Check if any AI provider is configured (Ollama, OpenAI, or Anthropic)
- * @returns {Promise<boolean>} - True if any AI provider is properly configured
+ * Check if the AI Helper can be used
+ * @returns {Promise<boolean>} - True if a provider and its chat model are properly configured
  */
 export async function isAiConfigured() {
     try {
-        const provider = await getAiProvider();
-        return provider && provider !== 'NONE';
+        return (await getAiCapabilities()).chat === 'CONFIGURED';
     } catch (error) {
         console.error('Failed to check AI configuration:', error);
         return false;
@@ -1110,18 +1248,21 @@ export async function isOllamaConfigured() {
 }
 
 /**
- * Test Ollama connection
- * @returns {Promise<boolean>} - True if connection is successful
+ * Try the provider's chat model and embedding model, each on its own
+ * @returns {Promise<{chat, embeddings}>} - for each: status, working (null if not tried), detail
  */
-export async function testAiConnection() {
+export async function testAiProvider() {
     const mutation = `
-        mutation TestAiConnection($token: String) {
-            testAiConnection(token: $token)
+        mutation TestAiProvider($token: String) {
+            testAiProvider(token: $token) {
+                chat { status working detail }
+                embeddings { status working detail }
+            }
         }
     `;
 
     const data = await graphqlRequest(mutation);
-    return data.testAiConnection;
+    return data.testAiProvider;
 }
 
 /**
@@ -1219,6 +1360,8 @@ export async function getSavedQueries() {
                     operation
                     value
                 }
+                searchMode
+                sortBy
                 sortDirection
                 dateCreated
             }
@@ -1233,9 +1376,10 @@ export async function getSavedQueries() {
  * @param {string} searchString - Text search string (optional)
  * @param {Array} queryConditions - Array of {name, operation, value} search conditions
  * @param {string} sortDirection - Sort direction (ASC or DESC)
+ * @param {object} mode - searchMode and sortBy, as for searchItems
  * @returns {Promise<object>} - Created saved query
  */
-export async function createSavedQuery(searchString, queryConditions, sortDirection) {
+export async function createSavedQuery(searchString, queryConditions, sortDirection, { searchMode, sortBy } = {}) {
     const mutation = `
         mutation CreateSavedQuery($token: String, $input: CreateSavedQueryInput!) {
             createSavedQuery(token: $token, input: $input) {
@@ -1254,7 +1398,7 @@ export async function createSavedQuery(searchString, queryConditions, sortDirect
         }
     `;
     const data = await graphqlRequest(mutation, { 
-        input: { searchString, queryConditions: queryConditions || [], sortDirection } 
+        input: { searchString, queryConditions: queryConditions || [], sortDirection, searchMode, sortBy }
     });
     return data.createSavedQuery;
 }
