@@ -196,7 +196,7 @@ public class SemanticSearchStatusService {
         NOT_ENABLED,
         /** Enable was tried and the database user isn't allowed to run CREATE EXTENSION. */
         ADMINISTRATOR_NEEDED,
-        /** No provider embedding model is set, and this platform can't run the built-in one (Intel Macs, Windows on ARM). Enable never downloads it there. */
+        /** No provider embedding model is set, and this computer can't run the built-in one (Intel Macs, Windows on ARM, Linux with an old glibc). The detail says why. Enable never downloads it there. */
         BUILT_IN_MODEL_UNSUPPORTED,
         DOWNLOADING_MODEL,
         MODEL_DOWNLOAD_FAILED,
@@ -319,7 +319,7 @@ public class SemanticSearchStatusService {
         }
         BuiltInModelDownload.DownloadStatus download = modelDownload.status();
         return switch (download.state()) {
-            case UNSUPPORTED -> new SemanticSearchStatus(Status.BUILT_IN_MODEL_UNSUPPORTED, null);
+            case UNSUPPORTED -> new SemanticSearchStatus(Status.BUILT_IN_MODEL_UNSUPPORTED, download.error());
             case DOWNLOADING -> new SemanticSearchStatus(Status.DOWNLOADING_MODEL, null);
             case FAILED -> new SemanticSearchStatus(Status.MODEL_DOWNLOAD_FAILED, download.error());
             case MISSING -> new SemanticSearchStatus(Status.MODEL_DOWNLOAD_FAILED, MODEL_MISSING_DETAIL);
@@ -334,9 +334,9 @@ public class SemanticSearchStatusService {
             case READY -> null;
             case NOT_ENABLED -> "An administrator hasn't enabled it.";
             case DOWNLOADING_MODEL -> "The embedding model is still being downloaded.";
-            case BUILT_IN_MODEL_UNSUPPORTED -> "This computer can't run the built-in embedding model.";
             case MODEL_DOWNLOAD_FAILED -> "The embedding model couldn't be downloaded. " + current.detail();
-            case EXTENSION_NOT_INSTALLED, ADMINISTRATOR_NEEDED, PROVIDER_UNAVAILABLE -> current.detail();
+            case EXTENSION_NOT_INSTALLED, ADMINISTRATOR_NEEDED, BUILT_IN_MODEL_UNSUPPORTED, PROVIDER_UNAVAILABLE ->
+                    current.detail();
         };
         return Optional.ofNullable(reason)
                 .map(it -> "Semantic search isn't ready. " + it + " See Settings → Semantic search.");

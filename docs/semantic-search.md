@@ -112,7 +112,7 @@ The Settings section shows where you are, which embedding model is used, and wha
 | **Administrator needed** | Enterfind's database user isn't allowed to switch it on | Have a database administrator run the statement below, then **Check again** |
 | **Downloading model** | The built-in embedding model is being fetched | Wait |
 | **Model download failed** | The reason is shown | Fix it, then **Retry** |
-| **Built-in model not supported** | This computer can't run the built-in model (Intel Macs, and Windows on ARM) | Enter an embedding model under **Settings → AI**; see [From your AI provider](#from-your-ai-provider) |
+| **Built-in model not supported** | This computer can't run the built-in model; [the reason](#the-embedding-model) is shown | Enter an embedding model under **Settings → AI**; see [From your AI provider](#from-your-ai-provider) |
 | **Provider unavailable** | The AI provider you chose for embeddings isn't answering, or its address or API key is missing; the reason is shown | Fix it, then **Retry** |
 | **Ready** | Semantic search can be used | Add the Embeddings treatment to a source |
 
@@ -193,7 +193,13 @@ Removing Embeddings from a data source deletes the vectors for its items. Those 
 
 An embedding model turns text into vectors. One model serves the whole instance, because vectors from different models can't be compared. It can be the built-in model or one from your AI provider.
 
-**On Intel Macs and on Windows for ARM processors, only an AI provider can be used.** The built-in model needs a library that isn't available for them. Everywhere below, "the built-in model is used" means that on such a computer, semantic search isn't available until you enter an embedding model. Macs with Apple silicon can use either.
+**On some computers, only an AI provider can be used,** because a library that the built-in model needs doesn't run there:
+
+- Intel Macs. Macs with Apple silicon can use either.
+- Windows for ARM processors.
+- Linux with glibc older than 2.34, such as Ubuntu 20.04, Debian 11 and RHEL 8, or without glibc, such as Alpine. `ldd --version` shows the version. This matters only if Enterfind runs directly on such a system: the Docker image brings its own glibc.
+
+Everywhere below, "the built-in model is used" means that on such a computer, semantic search isn't available until you enter an embedding model.
 
 ### Built-in (the default)
 

@@ -112,7 +112,7 @@ class EmbeddingsTreatmentIntegrationTest extends BaseDatabaseTest {
 
         @Override
         public DownloadStatus status() {
-            return new DownloadStatus(state, null);
+            return new DownloadStatus(state, state == State.UNSUPPORTED ? "a library is missing" : null);
         }
 
         @Override
@@ -440,6 +440,23 @@ class EmbeddingsTreatmentIntegrationTest extends BaseDatabaseTest {
         statusService.check();
         process();
         assertThat(status(embeddings)).isEqualTo(ItemTreatmentStatus.DONE);
+    }
+
+    @Test
+    void aModelThatTurnsOutNotToRunHerePausesInsteadOfFailingDocuments() {
+        String content = addRow(Treatments.CONTENT);
+        String embeddings = addRow(Treatments.EMBEDDINGS);
+        finish(content, "content", "text");
+        model.during = () -> {
+            download.state = BuiltInModelDownload.State.UNSUPPORTED;
+            throw new IllegalStateException("Could not load the built-in embedding model");
+        };
+
+        process();
+
+        assertThat(status(embeddings)).isEqualTo(ItemTreatmentStatus.NEW);
+        assertThat(failureCount(embeddings)).isZero();
+        assertThat(model.embedded).as("tried once, then left alone").hasSize(1);
     }
 
     /** What {@code DROP EXTENSION vector CASCADE} does to a save, without needing a superuser. */

@@ -10,7 +10,11 @@ class FakeModelDownload extends BuiltInModelDownload {
 
     @Override
     public DownloadStatus status() {
-        return new DownloadStatus(state, state == State.FAILED ? "no network" : null);
+        return new DownloadStatus(state, switch (state) {
+            case FAILED -> "no network";
+            case UNSUPPORTED -> "glibc is too old";
+            default -> null;
+        });
     }
 
     @Override

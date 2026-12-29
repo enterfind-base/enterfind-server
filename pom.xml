@@ -165,9 +165,10 @@
 		</dependency>
 
 		<!-- Tokenizer of the built-in text embedding model (semantic search). A native library with no build
-		     for Intel Macs or Windows on ARM; only BuiltInTextEmbeddingModel may load it. Keep the version
-		     equal to the other DJL artifacts, and re-check BuiltInModelDownload.isSupportedPlatform and
-		     the settings in DjlBootstrap when changing it. -->
+		     for Intel Macs or Windows on ARM, and on Linux it needs glibc 2.34; only BuiltInTextEmbeddingModel
+		     may load it. Keep the version equal to the other DJL artifacts, and re-check
+		     BuiltInModelDownload.whyUnsupported and the settings in DjlBootstrap when changing it. It also
+		     brings a DJL engine of its own, which DjlBootstrap keeps out of use. -->
 		<dependency>
 			<groupId>ai.djl.huggingface</groupId>
 			<artifactId>tokenizers</artifactId>

@@ -2,7 +2,7 @@
 
 The Docker image is published for **linux/amd64** and **linux/arm64** only. On ARM, the host must run a 64-bit OS — any board that is 32-bit-only, or any 64-bit-capable board running a 32-bit OS image, will not work.
 
-The same goes for the [installer](installation.md#installer-no-docker)'s Linux arm64 build, which also needs glibc 2.28 or newer (Debian 10, Ubuntu 18.10 and later), so the lists below apply to it too.
+The same goes for the [installer](installation.md#installer-no-docker)'s Linux arm64 build, which also needs glibc 2.28 or newer (Debian 10, Ubuntu 18.10 and later), so the lists below apply to it too. Semantic search's built-in model needs [glibc 2.34 or newer](semantic-search.md#the-embedding-model) there (Debian 12, Ubuntu 22.04).
 
 ## Compatible boards
 

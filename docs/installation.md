@@ -12,7 +12,7 @@ Enterfind is a single Spring Boot application backed by a PostgreSQL database. T
 - **A JVM to run it** — Java 25, if you run the jar directly. The Docker image already bundles a Temurin 25 JRE, so you only need Java yourself when running from source or from a bare jar.
 - **Tesseract** — only for the [OCR](treatment-ocr.md) treatment. The Docker image bundles Tesseract with models for every script OCR supports: English, French, German, Spanish, Hebrew, simplified Chinese, Japanese, Korean, Bengali, Tamil and Thai, plus the Cyrillic, Arabic, Greek, Devanagari, Telugu and Kannada script models — see [Supported scripts](treatment-ocr.md#supported-scripts). If you run the jar directly and want OCR, install Tesseract (and the language packs you need) on the host.
 
-Object and face detection and the built-in model for semantic search run on ONNX Runtime, which is bundled in the jar — no separate install. Their models are downloaded when they are first needed and kept in the home folder.
+Object and face detection and the built-in model for semantic search run on ONNX Runtime, which is bundled in the jar — no separate install. Their models are downloaded when they are first needed and kept in the home folder. Outside Docker, the semantic search model [doesn't run on every computer](semantic-search.md#the-embedding-model): on Linux it needs glibc 2.34 or newer.
 
 The installer brings all of this with it: Java, PostgreSQL and Tesseract with the OCR models above, and it generates the passwords and the encryption key.
 

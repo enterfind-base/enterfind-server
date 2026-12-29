@@ -1,5 +1,6 @@
 package enterfind.server.scan.treatment;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -9,11 +10,16 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Fallback;
 import org.springframework.stereotype.Component;
 
+import com.google.common.base.Throwables;
+
 import ai.djl.Device;
+import ai.djl.engine.EngineException;
 import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import ai.djl.huggingface.tokenizers.jni.LibUtils;
 import ai.djl.inference.Predictor;
 import ai.djl.ndarray.NDArray;
 import ai.djl.ndarray.NDList;
@@ -85,9 +91,15 @@ import jakarta.annotation.PreDestroy;
  *       Intel Macs, 0.28.0 was the last one checked that did; 0.30.0 to 0.41.0 don't), and ONNX Runtime
  *       has dropped Intel Macs too by 1.32.0. They are AI provider only.
  *       {@link BuiltInModelDownload#isSupportedPlatform} decides by operating system and architecture, not
- *       by trying to load. The status is
+ *       by trying to load.</li>
+ *   <li><b>Not on Linux with glibc older than 2.34</b> (Ubuntu 20.04, Debian 11, RHEL 8) or without glibc
+ *       (Alpine): the tokenizers library needs it since 0.34.0. 0.33.0 was the last that made do with 2.25;
+ *       up to 0.42.0 none has since.</li>
+ *   <li><b>Where it can't run,</b> the status is
  *       {@link enterfind.server.service.SemanticSearchStatusService.Status#BUILT_IN_MODEL_UNSUPPORTED},
- *       and the model is not downloaded.</li>
+ *       and the model is not downloaded. If a library fails to load for a reason nobody foresaw,
+ *       {@link BuiltInModelDownload#reportUnusable} leads to the same status, so that indexing waits
+ *       instead of failing every document.</li>
  *   <li>Pooling and normalisation over {@code toFloatArray()}, never NDArray ops, for the libtorch
  *       reason given in CLAUDE.md and {@code pom.xml}.</li>
  *   <li>Downloaded by {@link BuiltInModelDownload} into {@code ~/.enterfind/models/<sha256>/}, only
@@ -155,6 +167,7 @@ public class BuiltInTextEmbeddingModel implements TextEmbeddingModel {
     }
 
     private final BuiltInModelDownload download;
+    private final Runnable tokenizerLibrary;
 
     private final Object loadLock = new Object();
     /** Read lock while the native code runs, write lock to unload it, as in the vision handlers. */
@@ -163,8 +176,16 @@ public class BuiltInTextEmbeddingModel implements TextEmbeddingModel {
     private volatile long lastUsed;
     private volatile long idleTimeoutMs = IDLE_TIMEOUT_MS;
 
+    @Autowired
     public BuiltInTextEmbeddingModel(BuiltInModelDownload download) {
+        // Not a method reference: that would look for the class now, and this must be created without it too.
+        this(download, () -> LibUtils.checkStatus());
+    }
+
+    /** For tests: a tokenizer library that doesn't load. */
+    BuiltInTextEmbeddingModel(BuiltInModelDownload download, Runnable tokenizerLibrary) {
         this.download = download;
+        this.tokenizerLibrary = tokenizerLibrary;
     }
 
     @Override
@@ -265,6 +286,9 @@ public class BuiltInTextEmbeddingModel implements TextEmbeddingModel {
                 try {
                     loaded = load();
                 } catch (Exception | LinkageError e) {
+                    if (Throwables.getCausalChain(e).stream().anyMatch(LinkageError.class::isInstance)) {
+                        download.reportUnusable(e);
+                    }
                     throw new IllegalStateException("Could not load the built-in embedding model", e);
                 }
                 lastUsed = System.currentTimeMillis();
@@ -272,11 +296,13 @@ public class BuiltInTextEmbeddingModel implements TextEmbeddingModel {
         }
     }
 
-    /** The model first: loading it briefly needs far more memory than it keeps. */
+    /** The model before the tokenizer: loading it briefly needs far more memory than it keeps. */
     private Loaded load() throws Exception {
         logger.info("Loading the built-in embedding model...");
+        Path modelDirectory = download.modelDirectory();
+        loadTokenizerLibrary();
         Criteria<long[], float[]> criteria = OnnxModels
-                .criteria(long[].class, float[].class, download.modelDirectory())
+                .criteria(long[].class, float[].class, modelDirectory)
                 .optDevice(Device.cpu())
                 .optTranslator(new FirstTokenTranslator())
                 .build();
@@ -289,6 +315,16 @@ public class BuiltInTextEmbeddingModel implements TextEmbeddingModel {
         } catch (Exception | LinkageError e) {
             model.close();
             throw e;
+        }
+    }
+
+    /** Only the library, which is small. Before the model, so that a failure costs neither time nor memory. */
+    private void loadTokenizerLibrary() {
+        try {
+            tokenizerLibrary.run();
+        } catch (EngineException e) {
+            // DJL's word for some of the ways this can fail, such as a cache folder it can't write to.
+            throw new LinkageError(e.getMessage(), e);
         }
     }
 
