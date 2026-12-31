@@ -10,7 +10,7 @@ package enterfind.server.mcp.tool;
  * out by failing. A header connection is never told about {@code login}, {@code token} or
  * {@code ?t=}: it holds no credential and needs none.
  */
-final class ToolText {
+public final class ToolText {
 
     // ---- Authentication, shared by both tools ----
 
@@ -27,6 +27,23 @@ final class ToolText {
         "or 'login' (input: nickname, totpCode) for a person signing in, to get a token. " +
         "(3) Pass the token in variables for subsequent operations: { \"token\": \"your-token\", ... }. ";
 
+    // ---- Search modes, shared by both tools and the OpenAPI document ----
+
+    /**
+     * Doesn't depend on whether semantic search is set up: clients cache tool descriptions, so the model
+     * is told to look at the status instead. {@code mcp-graphql-wrapper.js} has a copy of this text.
+     */
+    public static final String SEARCH_MODES =
+        "TWO WAYS TO SEARCH: 'searchMode: KEYWORD' (the default) finds every item containing the words; " +
+        "use it for names, numbers, codes and exact phrases. " +
+        "'searchMode: SEMANTIC' finds documents by meaning, whichever words they use; " +
+        "use it for topics and questions, with a short description as 'searchString'. " +
+        "It needs 'semanticSearchStatus' to be READY; otherwise use KEYWORD and try several synonyms. " +
+        "SEMANTIC returns the closest documents, at most 100, even if none is relevant: request " +
+        "'matchedChunk' and judge by it, and never report 'totalHits' as a number of matches. " +
+        "Filters work with both. Pass the same 'searchMode' to 'getFacets' and " +
+        "'availableItemAttributeKeys' as to 'search'. ";
+
     // ---- introspect_graphql_schema ----
 
     private static final String INTROSPECTION_INTRO =
@@ -36,12 +53,13 @@ final class ToolText {
         "KEY OPERATIONS: (1) 'search' query for finding documents with faceted filtering, " +
         "(2) 'availableItemAttributeKeys' for discovering facet dimensions, " +
         "(3) 'getFacets' for getting facet values and counts, (4) 'itemAttributes' for detailed item metadata. " +
-        "SEARCH: 'search' takes two different kinds of filter and they do not mean the same thing. " +
-        "'searchString' spans the whole item — each term may be satisfied from a file name or from " +
-        "document text independently — and is the right default for finding documents about a topic. " +
+        SEARCH_MODES +
+        "KEYWORD SEARCH AND CONDITIONS: 'searchString' and 'searchConditions' do not mean the same thing. " +
+        "A KEYWORD 'searchString' spans the whole item — each term may be satisfied from a file name or " +
+        "from document text independently. " +
         "A 'searchConditions' entry filters one named attribute, and all of its terms must share a " +
         "single value of that key. In both, whitespace separates terms and a double-quoted term must " +
-        "appear contiguous and in order. " +
+        "appear contiguous and in order; a SEMANTIC 'searchString' has no such rules. " +
         "The schema's own descriptions carry the full contract, including which fields match characters " +
         "versus whole words and the limits on very short terms and very large documents — read them " +
         "rather than inferring behaviour from operation names.";
@@ -53,8 +71,9 @@ final class ToolText {
         "PREREQUISITE: Call introspect_graphql_schema first to understand the schema. ";
 
     private static final String EXECUTION_WORKFLOW =
+        SEARCH_MODES +
         "SEARCH WORKFLOW: " +
-        "(1) Start with a broad 'search' query using searchString with keywords. " +
+        "(1) Choose a search mode, then start with a broad 'search' query using searchString. " +
         "(2) Call 'availableItemAttributeKeys' to discover facet dimensions. " +
         "(3) Use 'getFacets' with attribute keys to see value distributions. " +
         "(4) Refine with searchConditions array to filter by facet values. " +

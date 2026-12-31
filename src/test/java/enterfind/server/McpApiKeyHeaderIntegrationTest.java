@@ -11,6 +11,7 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterAll;
@@ -355,6 +356,24 @@ class McpApiKeyHeaderIntegrationTest extends BaseDatabaseTest {
             .doesNotContain("loginWithApiKey")
             .doesNotContain("?t="));
         assertThat(apiSessionDao.countValidSessionsForApiUser(key.apiUser().id())).isZero();
+    }
+
+    /** Semantic search is easy to miss in the schema, so both tools have to point a model at it. */
+    @Test
+    void toolsList_explainsBothSearchModes() {
+        Map<String, String> withoutHeader = toolDescriptions();
+        mcp.setAuthorization("Bearer " + newApiUser(UserLevel.READER).keyValue());
+        Map<String, String> withHeader = toolDescriptions();
+
+        for (Map<String, String> descriptions : List.of(withoutHeader, withHeader)) {
+            assertThat(descriptions).hasSize(2);
+            assertThat(descriptions.values()).allSatisfy(description -> assertThat(description)
+                .contains("searchMode: KEYWORD")
+                .contains("searchMode: SEMANTIC")
+                .contains("semanticSearchStatus")
+                .contains("matchedChunk")
+                .doesNotContain("right default"));
+        }
     }
 
     // ========== /graphql is unchanged ==========

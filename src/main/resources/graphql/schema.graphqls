@@ -28,6 +28,8 @@ type Query {
         Free-text search across **every** attribute of an item, in both metadata and
         document text.
 
+        The rules below are for `searchMode: KEYWORD`, the default. For SEMANTIC, see `SearchMode`.
+
         Whitespace separates terms, and a term wrapped in double quotes is a phrase. An
         item matches when **every** term is found somewhere on it — each term may be
         satisfied from metadata or from document text independently of where the others
@@ -76,6 +78,8 @@ type Query {
         Free-text search across **every** attribute of an item, in both metadata and
         document text.
 
+        The rules below are for `searchMode: KEYWORD`, the default. For SEMANTIC, see `SearchMode`.
+
         Whitespace separates terms, and a term wrapped in double quotes is a phrase. An
         item matches when **every** term is found somewhere on it — each term may be
         satisfied from metadata or from document text independently of where the others
@@ -118,6 +122,8 @@ type Query {
         """
         Free-text search across **every** attribute of an item, in both metadata and
         document text.
+
+        The rules below are for `searchMode: KEYWORD`, the default. For SEMANTIC, see `SearchMode`.
 
         Whitespace separates terms, and a term wrapped in double quotes is a phrase. An
         item matches when **every** term is found somewhere on it — each term may be
