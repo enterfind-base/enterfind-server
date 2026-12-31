@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import enterfind.server.mcp.tool.ToolText;
 import enterfind.server.util.PublicBaseUrl;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -69,14 +70,17 @@ public class OpenApiController {
                 or login(nickname, totpCode), then pass the returned token as a "token" \
                 variable on subsequent authenticated operations.
 
-                Search tips: searchString searches every attribute at once and is the \
-                right default for "find documents about X" — each of its terms may be \
-                satisfied from a file name or from document text independently. Use \
-                searchConditions to filter one named attribute, where every term must \
-                share a single value of that key; folder and name are shortcuts for \
-                filtering on the item's own path and file name. Quote a phrase in either \
-                to require the words adjacent and in order — that is the only way to ask \
-                for adjacency, and on document text it is the slow option. Use \
+                """ + ToolText.SEARCH_MODES.strip() + """
+
+
+                Search tips: a KEYWORD searchString searches every attribute at once — \
+                each of its terms may be satisfied from a file name or from document text \
+                independently. Use searchConditions to filter one named attribute, where \
+                every term must share a single value of that key; folder and name are \
+                shortcuts for filtering on the item's own path and file name. Quote a \
+                phrase in either to require the words adjacent and in order — that is the \
+                only way to ask for adjacency, and on document text it is the slow option; \
+                a SEMANTIC searchString has no such rules. Use \
                 availableItemAttributeKeys + getFacets to discover faceting dimensions \
                 before filtering by them. Use itemAttributes for full metadata on a \
                 specific document. The schema documents the rest, including the limits \

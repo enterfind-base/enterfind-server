@@ -3,6 +3,7 @@ package enterfind.server;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -29,6 +30,7 @@ import enterfind.server.dao.DataSourceDao;
 import enterfind.server.dao.TreatmentDao;
 import enterfind.server.mcp.model.JsonRpcRequest;
 import enterfind.server.mcp.model.JsonRpcResponse;
+import enterfind.server.mcp.tool.ToolText;
 import enterfind.server.model.DataSourceStatus;
 import enterfind.server.model.LocalFileSystemDataSource;
 import enterfind.server.scan.Scanner;
@@ -256,7 +258,28 @@ public class McpIntegrationTest extends BaseDatabaseTest {
             .contains("every term is found somewhere on it")
             .contains("scope difference from a LIKE condition")
             .contains("prefix-matched")
-            .contains("one or two characters matches document text only");
+            .contains("one or two characters matches document text only")
+            .contains("The rules below are for searchMode: KEYWORD");
+
+        JsonNode searchModes = requireNamed(types, "SearchMode", "type").get("enumValues");
+        assertThat(descriptionOf(requireNamed(searchModes, "SEMANTIC", "enum value"), "SEMANTIC"))
+            .as("SEMANTIC says what it returns, how to judge it, and what it needs")
+            .contains("by what they mean")
+            .contains("closest 100")
+            .contains("judge by matchedChunk")
+            .contains("semanticSearchStatus");
+    }
+
+    /** The wrapper for local clients is a separate script with its own copy of the text. */
+    @Test
+    public void testLocalWrapperHasTheSameSearchModesText() throws Exception {
+        String script;
+        try (var in = getClass().getResourceAsStream("/static/mcp-graphql-wrapper.js")) {
+            script = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        // Undo the string literals: escaped quotes, and the joins between lines
+        String text = script.replace("\\'", "\u0000").replaceAll("' \\+\\R\\s*'", "").replace("\u0000", "'");
+        assertThat(text).contains(ToolText.SEARCH_MODES);
     }
 
     @Test

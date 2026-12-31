@@ -60,6 +60,18 @@ const agent = isHttps ? new https.Agent({
 
 // ==================== Tool Definitions ====================
 
+// The same text as SEARCH_MODES in the server's ToolText.java; change both together.
+const SEARCH_MODES =
+  'TWO WAYS TO SEARCH: \'searchMode: KEYWORD\' (the default) finds every item containing the words; ' +
+  'use it for names, numbers, codes and exact phrases. ' +
+  '\'searchMode: SEMANTIC\' finds documents by meaning, whichever words they use; ' +
+  'use it for topics and questions, with a short description as \'searchString\'. ' +
+  'It needs \'semanticSearchStatus\' to be READY; otherwise use KEYWORD and try several synonyms. ' +
+  'SEMANTIC returns the closest documents, at most 100, even if none is relevant: request ' +
+  '\'matchedChunk\' and judge by it, and never report \'totalHits\' as a number of matches. ' +
+  'Filters work with both. Pass the same \'searchMode\' to \'getFacets\' and ' +
+  '\'availableItemAttributeKeys\' as to \'search\'. ';
+
 const TOOLS = [
   {
     name: 'introspect_graphql_schema',
@@ -72,7 +84,8 @@ const TOOLS = [
       '(3) \'search\' query - find documents with faceted filtering, ' +
       '(4) \'availableItemAttributeKeys\' - discover facet dimensions, ' +
       '(5) \'getFacets\' - get facet values and counts, ' +
-      '(6) \'itemAttributes\' - detailed item metadata.',
+      '(6) \'itemAttributes\' - detailed item metadata. ' +
+      SEARCH_MODES.trim(),
     inputSchema: {
       type: 'object',
       properties: {
@@ -92,8 +105,9 @@ const TOOLS = [
       '(1) Call isAuthenticationRequired query to check if login is needed. ' +
       '(2) If auth required, call login mutation with nickname and totpCode to get a token. ' +
       '(3) For authenticated operations, pass the token as a variable: { "token": "your-token-here", ... }. ' +
+      SEARCH_MODES +
       'SEARCH WORKFLOW: ' +
-      '(1) Start with a broad \'search\' query using searchString with keywords. ' +
+      '(1) Choose a search mode, then start with a broad \'search\' query using searchString. ' +
       '(2) Call \'availableItemAttributeKeys\' to discover available facet dimensions. ' +
       '(3) Use \'getFacets\' with specific attribute keys to see value distributions. ' +
       '(4) Refine your search with searchConditions array to filter by facet values. ' +

@@ -126,7 +126,11 @@ public class OpenApiControllerIntegrationTest extends BaseDatabaseTest {
 
         assertThat(post.path("operationId").asString()).isEqualTo("executeGraphQL");
         assertThat(post.path("summary").asString()).isNotBlank();
-        assertThat(post.path("description").asString()).isNotBlank();
+        assertThat(post.path("description").asString())
+                .contains("searchMode: SEMANTIC")
+                .contains("semanticSearchStatus")
+                .contains("matchedChunk")
+                .contains("\n\nSearch tips: ");
 
         JsonNode requestBody = post.path("requestBody");
         assertThat(requestBody.path("required").asBoolean()).isTrue();
